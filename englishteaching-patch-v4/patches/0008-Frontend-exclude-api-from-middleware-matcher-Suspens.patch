@@ -1,7 +1,7 @@
 From 7dacfb5a1fa7d504a90c87f588d2d7de8988ed27 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:19:25 +0000
-Subject: [PATCH 08/13] Frontend: exclude /api from middleware matcher,
+Subject: [PATCH 08/14] Frontend: exclude /api from middleware matcher,
  Suspense on /login, useCurrentUser via /auth/me for learning-plan/progress
  pages, npm ci + BACKEND_URL build arg
 

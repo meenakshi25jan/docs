@@ -23,9 +23,9 @@ only push to `meenakshi25jan/docs`, not to `meenakshiAngel/englishteaching`.
   production server.
 - `englishteaching-complete.zip` — the whole final project, ready to
   extract over your clone and push (see "Easiest path" below).
-- `patches/` — 13 commits, `git am`-ready, on top of current `main`
+- `patches/` — 14 commits, `git am`-ready, on top of current `main`
   (`fd9093f`). 0011 adds the deployment kit, 0012 removes the applied
-  `patch_v2/` folder, 0013 adds the project README.
+  `patch_v2/` folder, 0013 adds the project README, 0014 adds deploy/make-env.sh (one-command .env generation).
 - `deploy/` — a copy of that kit for easy reading before you apply:
   - `DEPLOY.md` — the full droplet runbook (bootstrap → compose →
     Nginx/SSL → backups/monitoring → update procedure)
@@ -60,7 +60,7 @@ git push origin main
 This keeps your repo history. If you prefer commit-by-commit history
 instead, use the patch series below.
 
-## Alternative: apply the patch series (keeps 13 individual commits)
+## Alternative: apply the patch series (keeps 14 individual commits)
 
 ```bash
 git clone https://github.com/meenakshiAngel/englishteaching

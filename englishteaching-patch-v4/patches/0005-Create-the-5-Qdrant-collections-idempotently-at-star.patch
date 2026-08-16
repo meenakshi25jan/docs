@@ -1,7 +1,7 @@
 From d61df5ae9c2250d5a49db78fcdf1e2a690155354 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:19:25 +0000
-Subject: [PATCH 05/13] Create the 5 Qdrant collections idempotently at
+Subject: [PATCH 05/14] Create the 5 Qdrant collections idempotently at
  startup; dispose engine on shutdown
 
 ---

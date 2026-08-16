@@ -46,7 +46,7 @@ apt-get install -y -qq certbot python3-certbot-nginx
 
 echo "==> Done. Next steps:"
 echo "    1. git clone https://github.com/meenakshiAngel/englishteaching /opt/englishteaching"
-echo "    2. cd /opt/englishteaching && cp backend/.env.example .env  (set real secrets!)"
+echo "    2. cd /opt/englishteaching && bash deploy/make-env.sh   (generates secrets)"
 echo "    3. docker compose up --build -d"
 echo "    4. cp deploy/nginx/englishteaching.conf /etc/nginx/sites-available/englishteaching"
 echo "       (edit server_name), ln -s into sites-enabled, nginx -t, systemctl reload nginx"

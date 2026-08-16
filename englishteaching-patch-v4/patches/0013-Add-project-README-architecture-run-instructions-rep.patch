@@ -1,7 +1,7 @@
 From 64243bb7b5e1dc6453aa8ce5c52bf35237391ae9 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:34:53 +0000
-Subject: [PATCH 13/13] Add project README: architecture, run instructions,
+Subject: [PATCH 13/14] Add project README: architecture, run instructions,
  repo map, status
 
 ---

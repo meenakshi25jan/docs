@@ -27,18 +27,14 @@ Nginx, Certbot. Idempotent.
 ```bash
 git clone https://github.com/meenakshiAngel/englishteaching /opt/englishteaching
 cd /opt/englishteaching
-cp backend/.env.example .env
+bash deploy/make-env.sh     # writes .env with strong random secrets, chmod 600
 ```
 
-Edit `.env` — the compose file refuses to start without the required ones:
-
-```bash
-SECRET_KEY="$(openssl rand -hex 32)"        # generate, don't invent
-POSTGRES_PASSWORD="$(openssl rand -hex 16)"
-REDIS_PASSWORD="$(openssl rand -hex 16)"
-# LLM_PROVIDER=mock / SPEECH_PROVIDER=mock are the safe defaults.
-# Switching to a real provider without its key fails loudly at startup.
-```
+The script generates `SECRET_KEY`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`
+and keeps `LLM_PROVIDER=mock` / `SPEECH_PROVIDER=mock` (no API keys needed;
+switching to a real provider without its key fails loudly at startup).
+It refuses to overwrite an existing `.env` — Postgres keeps the first
+password it booted with inside its data volume.
 
 ## 3. Boot the stack
 
