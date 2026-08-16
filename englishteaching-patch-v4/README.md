@@ -21,8 +21,20 @@ only push to `meenakshi25jan/docs`, not to `meenakshiAngel/englishteaching`.
   **31/31 end-to-end smoke checks**, clean `next build` (12 routes), and
   the full register → cookie login → chat flow through the Next.js
   production server.
-- `patches/` — 10 commits, `git am`-ready, on top of current `main`
-  (`fd9093f`).
+- `patches/` — 11 commits, `git am`-ready, on top of current `main`
+  (`fd9093f`). Patch 0011 adds the deployment kit.
+- `deploy/` — a copy of that kit for easy reading before you apply:
+  - `DEPLOY.md` — the full droplet runbook (bootstrap → compose →
+    Nginx/SSL → backups/monitoring → update procedure)
+  - `nginx/englishteaching.conf` — reverse proxy config, **validated by
+    running the real flow and the 31-check smoke test through an actual
+    nginx instance**. Note it intentionally differs from the Phase 2
+    sketch: `/api/auth/*` must go to Next.js (it sets the login cookie),
+    only `/api/v1/*` goes to FastAPI — "all of /api/ → backend" would
+    404 the login.
+  - `setup-droplet.sh` — idempotent Ubuntu 24.04 bootstrap (UFW 22/80/443,
+    key-only SSH, Docker + Compose, Nginx, Certbot)
+  - `backup.sh` — nightly `pg_dump` with 7-day retention, cron-ready
 
 ## How to apply (on your Windows machine)
 

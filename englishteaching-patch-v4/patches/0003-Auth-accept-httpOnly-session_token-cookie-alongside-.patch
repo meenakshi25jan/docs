@@ -1,7 +1,7 @@
 From ede6d9a210efff442dc8d8cf4e4cbfcb7eb3bccd Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:19:25 +0000
-Subject: [PATCH 03/10] Auth: accept httpOnly session_token cookie alongside
+Subject: [PATCH 03/11] Auth: accept httpOnly session_token cookie alongside
  Bearer header; add GET /auth/me
 
 ---
