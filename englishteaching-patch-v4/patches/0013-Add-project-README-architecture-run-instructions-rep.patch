@@ -1,0 +1,100 @@
+From 64243bb7b5e1dc6453aa8ce5c52bf35237391ae9 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:34:53 +0000
+Subject: [PATCH 13/13] Add project README: architecture, run instructions,
+ repo map, status
+
+---
+ README.md | 80 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 80 insertions(+)
+ create mode 100644 README.md
+
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..bdc534a
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,80 @@
++# AI English Tutor
++
++Conversational English learning platform for a small (~10 user) MVP:
++chat, voice practice, grammar checking, vocabulary building, and
++auto-generated learning plans.
++
++## Architecture
++
++Next.js (App Router) → FastAPI → in-process orchestrator → intent router
++(deterministic, no LLM) → one of four specialist agents:
++
++| Agent | Does | Powered by |
++|---|---|---|
++| Grammar | detect + explain errors | LanguageTool, LLM only for ambiguous cases |
++| Vocabulary | definitions, related words, examples | sentence-transformers + Qdrant + LLM |
++| Tutor | free conversation practice | LLM, Redis short-term memory (20 turns / 2h TTL) |
++| Learning | weak-area scoring → learning plan | explainable frequency scoring |
++
++Every agent call is logged to `agent_logs` (input/output/latency/status).
++Data: PostgreSQL (8 tables, `backend/schema.sql`), Redis (session memory),
++Qdrant (5 vector collections, 384-dim, bootstrapped at startup).
++
++**Providers are mock-by-default** (`LLM_PROVIDER=mock`, `SPEECH_PROVIDER=mock`)
++— the whole stack runs and is testable without any API key. Selecting a
++real provider without its key fails loudly at startup.
++
++## Run it
++
++```bash
++cp backend/.env.example .env   # set SECRET_KEY + passwords (openssl rand -hex 32)
++docker compose up --build -d
++curl http://127.0.0.1:8000/health   # {"status":"ok"}
++curl http://127.0.0.1:8000/ready    # checks postgres/redis/qdrant
++
++# 31-check end-to-end smoke test:
++docker compose exec backend python scripts/smoke_test.py
++```
++
++Backend and frontend bind to `127.0.0.1` only; Nginx is the public entry
++point — see `deploy/DEPLOY.md` for the full droplet runbook (bootstrap,
++SSL, backups, monitoring, updates).
++
++## Development without Docker
++
++```bash
++# backend (needs Postgres/Redis/Qdrant reachable; see backend/.env.example)
++cd backend && pip install -r requirements.txt
++uvicorn app.main:app --reload           # http://localhost:8000/docs
++
++# tests
++python -m unittest discover -s tests    # 20 unit tests, dependency-free
++python scripts/smoke_test.py            # needs the running stack
++
++# frontend
++cd frontend && npm ci
++BACKEND_URL=http://127.0.0.1:8000 npm run build && BACKEND_URL=http://127.0.0.1:8000 npm start
++```
++
++Note: Next.js rewrites (`/api/v1/* → FastAPI`) are baked in at **build**
++time, so `BACKEND_URL` matters for `npm run build`, not just `npm start`.
++
++## Repo map
++
++```
++backend/           FastAPI app: models → repositories → services → api
++  app/agents/      intent router + 4 specialist agents + orchestrator
++  schema.sql       full Postgres schema (applied on first compose boot)
++  scripts/         smoke_test.py (31-check E2E)
++frontend/          Next.js App Router UI (cookie-based auth via route handler)
++deploy/            droplet bootstrap, validated nginx config, backups, runbook
++docker-compose.yml 5 services with healthchecks, localhost-only ports
++VALIDATION_REPORT.md  what has actually been executed and verified
++```
++
++## Status / known gaps
++
++See `VALIDATION_REPORT.md`. Highlights still open: Alembic migrations
++(schema is raw SQL), `learner_events` table (progress `recent_sessions`
++is null), seeding `vocabulary_knowledge` (definitions are null until
++seeded), token-expiry tests.
+-- 
+2.43.0
+

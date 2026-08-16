@@ -1,7 +1,7 @@
 From 0cb412cecd122fe2e4e1863e7df4ff1337acfac4 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:19:25 +0000
-Subject: [PATCH 09/11] Add docker-compose.yml (patch_v3 content that never
+Subject: [PATCH 09/13] Add docker-compose.yml (patch_v3 content that never
  landed): 5 services, healthchecks, localhost-only port binding, schema
  auto-apply on first boot
 

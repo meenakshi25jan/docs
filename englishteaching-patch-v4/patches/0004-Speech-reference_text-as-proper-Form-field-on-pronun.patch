@@ -1,7 +1,7 @@
 From 98493cdcc95c5e095e5e6f8eee6963bff3807768 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:19:25 +0000
-Subject: [PATCH 04/11] Speech: reference_text as proper Form field on
+Subject: [PATCH 04/13] Speech: reference_text as proper Form field on
  /pronunciation
 
 ---

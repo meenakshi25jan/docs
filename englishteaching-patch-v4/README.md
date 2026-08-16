@@ -21,8 +21,11 @@ only push to `meenakshi25jan/docs`, not to `meenakshiAngel/englishteaching`.
   **31/31 end-to-end smoke checks**, clean `next build` (12 routes), and
   the full register → cookie login → chat flow through the Next.js
   production server.
-- `patches/` — 11 commits, `git am`-ready, on top of current `main`
-  (`fd9093f`). Patch 0011 adds the deployment kit.
+- `englishteaching-complete.zip` — the whole final project, ready to
+  extract over your clone and push (see "Easiest path" below).
+- `patches/` — 13 commits, `git am`-ready, on top of current `main`
+  (`fd9093f`). 0011 adds the deployment kit, 0012 removes the applied
+  `patch_v2/` folder, 0013 adds the project README.
 - `deploy/` — a copy of that kit for easy reading before you apply:
   - `DEPLOY.md` — the full droplet runbook (bootstrap → compose →
     Nginx/SSL → backups/monitoring → update procedure)
@@ -36,7 +39,28 @@ only push to `meenakshi25jan/docs`, not to `meenakshiAngel/englishteaching`.
     key-only SSH, Docker + Compose, Nginx, Certbot)
   - `backup.sh` — nightly `pg_dump` with 7-day retention, cron-ready
 
-## How to apply (on your Windows machine)
+## Easiest path: the complete zip
+
+`englishteaching-complete.zip` in this folder is the **entire final
+project** (127 source files — everything applied and validated, plus the
+deploy kit and a new project README). To put it on
+`github.com/meenakshiAngel/englishteaching`:
+
+```bash
+git clone https://github.com/meenakshiAngel/englishteaching
+cd englishteaching
+git rm -rq .                       # clear old tracked content, keeps .git/
+unzip /path/to/englishteaching-complete.zip -d .
+git add -A
+git commit -m "patch_v4: validated end-to-end build + deployment kit"
+git push origin main
+```
+
+(Extract-then-push is required — GitHub's web upload cannot unpack a zip.)
+This keeps your repo history. If you prefer commit-by-commit history
+instead, use the patch series below.
+
+## Alternative: apply the patch series (keeps 13 individual commits)
 
 ```bash
 git clone https://github.com/meenakshiAngel/englishteaching
