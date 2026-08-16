@@ -1,0 +1,126 @@
+From 0cb412cecd122fe2e4e1863e7df4ff1337acfac4 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:19:25 +0000
+Subject: [PATCH 09/15] Add docker-compose.yml (patch_v3 content that never
+ landed): 5 services, healthchecks, localhost-only port binding, schema
+ auto-apply on first boot
+
+---
+ docker-compose.yml | 105 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 105 insertions(+)
+ create mode 100644 docker-compose.yml
+
+diff --git a/docker-compose.yml b/docker-compose.yml
+new file mode 100644
+index 0000000..e3d0bbb
+--- /dev/null
++++ b/docker-compose.yml
+@@ -0,0 +1,105 @@
++# Full stack for the DigitalOcean droplet (Phase 2 topology).
++# Public entry point is Nginx on the host (/ -> frontend:3000, /api/ ->
++# backend:8000) — so backend/frontend bind to 127.0.0.1 only, and the data
++# stores aren't exposed on the host at all.
++#
++# Usage:
++#   1. cp backend/.env.example .env   (then set real SECRET_KEY/passwords)
++#   2. docker compose up --build -d
++#   3. curl http://127.0.0.1:8000/health && curl http://127.0.0.1:8000/ready
++
++services:
++  postgres:
++    image: postgres:16-alpine
++    environment:
++      POSTGRES_USER: ${POSTGRES_USER:-english_platform}
++      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
++      POSTGRES_DB: ${POSTGRES_DB:-english_platform}
++    volumes:
++      - postgres_data:/var/lib/postgresql/data
++      # Applied automatically on FIRST boot of an empty data volume only.
++      - ./backend/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
++    healthcheck:
++      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-english_platform} -d ${POSTGRES_DB:-english_platform}"]
++      interval: 5s
++      timeout: 3s
++      retries: 10
++    restart: unless-stopped
++
++  redis:
++    image: redis:7-alpine
++    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
++    volumes:
++      - redis_data:/data
++    healthcheck:
++      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep PONG"]
++      interval: 5s
++      timeout: 3s
++      retries: 10
++    environment:
++      REDIS_PASSWORD: ${REDIS_PASSWORD}
++    restart: unless-stopped
++
++  qdrant:
++    image: qdrant/qdrant:v1.11.3
++    volumes:
++      - qdrant_data:/qdrant/storage
++    healthcheck:
++      # qdrant image ships no curl; bash /dev/tcp works for a TCP liveness probe
++      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
++      interval: 5s
++      timeout: 3s
++      retries: 10
++    restart: unless-stopped
++
++  backend:
++    build: ./backend
++    ports:
++      - "127.0.0.1:8000:8000"
++    environment:
++      ENV: ${ENV:-production}
++      DEBUG: "false"
++      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
++      POSTGRES_USER: ${POSTGRES_USER:-english_platform}
++      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
++      POSTGRES_DB: ${POSTGRES_DB:-english_platform}
++      POSTGRES_HOST: postgres
++      REDIS_HOST: redis
++      REDIS_PASSWORD: ${REDIS_PASSWORD}
++      QDRANT_HOST: qdrant
++      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
++      LLM_API_KEY: ${LLM_API_KEY:-}
++      LLM_MODEL: ${LLM_MODEL:-claude-sonnet-4-6}
++      SPEECH_PROVIDER: ${SPEECH_PROVIDER:-mock}
++      AZURE_SPEECH_KEY: ${AZURE_SPEECH_KEY:-}
++      AZURE_SPEECH_REGION: ${AZURE_SPEECH_REGION:-}
++    depends_on:
++      postgres:
++        condition: service_healthy
++      redis:
++        condition: service_healthy
++      qdrant:
++        condition: service_healthy
++    healthcheck:
++      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
++      interval: 10s
++      timeout: 3s
++      retries: 10
++    restart: unless-stopped
++
++  frontend:
++    build: ./frontend
++    ports:
++      - "127.0.0.1:3000:3000"
++    environment:
++      BACKEND_URL: http://backend:8000
++      NODE_ENV: production
++    depends_on:
++      backend:
++        condition: service_healthy
++    restart: unless-stopped
++
++volumes:
++  postgres_data:
++  redis_data:
++  qdrant_data:
+-- 
+2.43.0
+

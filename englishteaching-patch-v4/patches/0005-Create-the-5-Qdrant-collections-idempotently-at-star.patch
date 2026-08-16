@@ -1,0 +1,87 @@
+From d61df5ae9c2250d5a49db78fcdf1e2a690155354 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:19:25 +0000
+Subject: [PATCH 05/15] Create the 5 Qdrant collections idempotently at
+ startup; dispose engine on shutdown
+
+---
+ backend/app/core/qdrant_bootstrap.py | 37 ++++++++++++++++++++++++++++
+ backend/app/main.py                  | 15 ++++++++++-
+ 2 files changed, 51 insertions(+), 1 deletion(-)
+ create mode 100644 backend/app/core/qdrant_bootstrap.py
+
+diff --git a/backend/app/core/qdrant_bootstrap.py b/backend/app/core/qdrant_bootstrap.py
+new file mode 100644
+index 0000000..9b0701d
+--- /dev/null
++++ b/backend/app/core/qdrant_bootstrap.py
+@@ -0,0 +1,37 @@
++"""
++Ensures the five Qdrant collections from Phase 3 §3.4 exist at startup.
++Idempotent: safe to run on every boot. Best-effort: if Qdrant is down the
++app still starts (readiness is /ready's job — a temporarily missing vector
++store must not crash-loop the API).
++"""
++import logging
++
++from qdrant_client.models import Distance, VectorParams
++
++from app.core.qdrant_client import qdrant_client
++
++logger = logging.getLogger(__name__)
++
++VECTOR_SIZE = 384  # sentence-transformers/all-MiniLM-L6-v2
++
++COLLECTIONS = [
++    "grammar_knowledge",
++    "sentence_patterns",
++    "vocabulary_knowledge",
++    "learning_content",
++    "user_learning_insights",
++]
++
++
++def ensure_collections() -> None:
++    try:
++        existing = {c.name for c in qdrant_client.get_collections().collections}
++        for name in COLLECTIONS:
++            if name not in existing:
++                qdrant_client.create_collection(
++                    collection_name=name,
++                    vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
++                )
++                logger.info("created qdrant collection %s", name)
++    except Exception as exc:
++        logger.warning("qdrant bootstrap skipped (unreachable?): %s", exc)
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 4d42745..c787f7a 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -1,10 +1,23 @@
++from contextlib import asynccontextmanager
++
+ from fastapi import FastAPI
+ from fastapi.middleware.cors import CORSMiddleware
+ 
+ from app.core.config import settings
+ from app.api.v1.router import api_router
+ 
+-app = FastAPI(title=settings.APP_NAME, debug=settings.DEBUG)
++
++@asynccontextmanager
++async def lifespan(app: FastAPI):
++    # Idempotent, best-effort — see qdrant_bootstrap docstring.
++    from app.core.qdrant_bootstrap import ensure_collections
++    ensure_collections()
++    yield
++    from app.core.database import engine
++    await engine.dispose()
++
++
++app = FastAPI(title=settings.APP_NAME, debug=settings.DEBUG, lifespan=lifespan)
+ 
+ app.add_middleware(
+     CORSMiddleware,
+-- 
+2.43.0
+

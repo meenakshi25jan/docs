@@ -1,0 +1,655 @@
+From b176d83d24abadb53898e789188e2c0c6e129e02 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:34:22 +0000
+Subject: [PATCH 12/15] =?UTF-8?q?Remove=20patch=5Fv2/=20folder=20=E2=80=94?=
+ =?UTF-8?q?=20its=20contents=20are=20applied=20to=20the=20live=20tree?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ patch_v2/IMPLEMENTATION_REPORT.md             | 94 -------------------
+ patch_v2/backend/.env.example                 | 27 ------
+ .../backend/app/api/v1/endpoints/grammar.py   | 28 ------
+ .../app/api/v1/endpoints/learning_plan.py     | 28 ------
+ .../backend/app/api/v1/endpoints/progress.py  | 36 -------
+ .../backend/app/api/v1/endpoints/speech.py    | 59 ------------
+ .../app/api/v1/endpoints/vocabulary.py        | 46 ---------
+ patch_v2/backend/app/api/v1/router.py         | 14 ---
+ patch_v2/backend/app/core/config.py           | 81 ----------------
+ patch_v2/backend/app/main.py                  | 62 ------------
+ .../app/services/speech_providers/__init__.py |  0
+ .../app/services/speech_providers/base.py     | 72 --------------
+ 12 files changed, 547 deletions(-)
+ delete mode 100644 patch_v2/IMPLEMENTATION_REPORT.md
+ delete mode 100644 patch_v2/backend/.env.example
+ delete mode 100644 patch_v2/backend/app/api/v1/endpoints/grammar.py
+ delete mode 100644 patch_v2/backend/app/api/v1/endpoints/learning_plan.py
+ delete mode 100644 patch_v2/backend/app/api/v1/endpoints/progress.py
+ delete mode 100644 patch_v2/backend/app/api/v1/endpoints/speech.py
+ delete mode 100644 patch_v2/backend/app/api/v1/endpoints/vocabulary.py
+ delete mode 100644 patch_v2/backend/app/api/v1/router.py
+ delete mode 100644 patch_v2/backend/app/core/config.py
+ delete mode 100644 patch_v2/backend/app/main.py
+ delete mode 100644 patch_v2/backend/app/services/speech_providers/__init__.py
+ delete mode 100644 patch_v2/backend/app/services/speech_providers/base.py
+
+diff --git a/patch_v2/IMPLEMENTATION_REPORT.md b/patch_v2/IMPLEMENTATION_REPORT.md
+deleted file mode 100644
+index 8386c3a..0000000
+--- a/patch_v2/IMPLEMENTATION_REPORT.md
++++ /dev/null
+@@ -1,94 +0,0 @@
+-# IMPLEMENTATION_REPORT.md
+-
+-## Project status
+-
+-A consolidated `backend/` + `frontend/` repo now exists (merged from
+-Phases 3-6). The dependency-free core of the agent architecture — Intent
+-Router, mock LLM provider, vocabulary word extraction, learning-plan
+-scoring — is implemented AND verified executing in this sandbox. The
+-HTTP/DB/Docker layer is implemented as code but **not executed here**,
+-because this sandbox has no network egress (confirmed: pip/npm registry
+-access returns 403/no-route) and no Docker daemon (confirmed: `docker`
+-binary absent). Every claim below is backed by command output actually
+-produced in this session, not assumed.
+-
+-## Files created/modified this turn
+-
+-- `PROJECT_STATUS.md` — environment inspection findings
+-- `backend/app/services/llm_providers/base.py` — `LLMProvider` + `MockLLMProvider` (Section 3/18)
+-- `backend/app/agents/intent_router.py` — deterministic router (Section 6)
+-- `backend/app/agents/vocabulary_extraction.py` — proper word extraction, replacing `text.split()[-1]` (Section 8)
+-- `backend/app/agents/learning_scoring.py` — dependency-free explainable scoring, replacing the sklearn dependency (Section 10)
+-- `backend/tests/test_intent_router.py`, `test_vocabulary_extraction.py`, `test_learning_scoring.py` — 20 tests, all executed
+-- Consolidated `backend/` and `frontend/` trees from Phases 3-6
+-
+-## Validation table
+-
+-| Component | Status | Validation (actual command + result) |
+-|---|---|---|
+-| Intent Router logic | **PASS** | `python3 -m unittest discover -s tests` → 8/8 pass |
+-| Vocabulary word extraction | **PASS** | included in same run → 6/6 pass |
+-| Learning Agent scoring | **PASS** | included in same run → 6/6 pass |
+-| Mock LLM Provider | **PASS** | directly invoked async, returned deterministic mock responses for grammar/vocab/conversation |
+-| Backend Python syntax (32 files) | **PASS** | `py_compile` on every file, zero errors |
+-| Frontend `lib/types.ts` type-check | **PASS** | `tsc --noEmit` on the file, exit code 0 |
+-| FastAPI app import/run | **BLOCKED** | `ModuleNotFoundError: No module named 'fastapi'` — `pip install fastapi` fails, no PyPI access in sandbox |
+-| Full backend `pytest` (endpoints, DB) | **BLOCKED** | same root cause — fastapi/sqlalchemy/asyncpg not installable here |
+-| Next.js build (`npm run build`) | **BLOCKED** | `npm install` fails with `403 Forbidden` on `registry.npmjs.org` |
+-| PostgreSQL | **BLOCKED** | no `psql`, no server; schema (`schema.sql`) is written and was reviewed, not executed against a live DB |
+-| Redis | **BLOCKED** | no `redis-cli`, no server |
+-| Qdrant | **BLOCKED** | no server, no client reachable |
+-| Docker / Docker Compose | **BLOCKED** | `docker: not found` — no daemon in this sandbox |
+-| Live LLM calls (Azure/OpenAI/Anthropic) | **BLOCKED** | no network egress, no credentials provided; Mock provider is the tested substitute |
+-| Live Speech (Azure) | **BLOCKED** | same reason; mock speech contract exists in the frontend's `VoiceRecorder` (Phase 6) but has no backend counterpart implemented yet |
+-| E2E smoke test (Section 26) | **BLOCKED** | requires the running stack above |
+-
+-## What "BLOCKED" specifically requires to become PASS
+-
+-Run these in **your own environment** (which has network + Docker):
+-
+-```bash
+-# Backend
+-cd backend
+-pip install -r requirements.txt
+-alembic upgrade head          # not yet created — needs writing from schema.sql
+-pytest -v
+-
+-# Frontend
+-cd frontend
+-npm install
+-npm run lint
+-npm run build
+-
+-# Full stack
+-docker compose up --build
+-curl http://localhost:8000/health
+-curl http://localhost:8000/ready
+-```
+-
+-Everything above should work against the code as written, since the code
+-itself doesn't reference anything sandbox-specific — but I have not run
+-those exact commands successfully myself, so treat that first real run as
+-the actual validation, and report back anything that fails.
+-
+-## Update — closed this round
+-
+-- `/ready` implemented in `main.py`, checks Postgres/Redis/Qdrant connectivity and returns 503 if any are down (Section 17)
+-- `SpeechProvider` abstraction + `MockSpeechProvider` (`app/services/speech_providers/base.py`) — actually executed here, deterministic output confirmed for transcribe/synthesize/pronunciation
+-- `LLM_PROVIDER` / `SPEECH_PROVIDER` config fields added with `mock` as default, plus a startup validator (`_validate_provider_config`) that raises a clear, specific error if a non-mock provider is selected without its required key (Section 20) — logic written, not import-tested here (needs `pydantic_settings`, same blocker as before)
+-- New endpoints, all wired into `api_router`: `POST /grammar/check`, `GET /vocabulary/{word}`, `POST /vocabulary/learn`, `GET /learning-plan/{user_id}`, `GET /progress/{user_id}`, `POST /speech/transcribe`, `POST /speech/synthesize`, `POST /speech/pronunciation`
+-- `.env.example` rewritten with `LLM_PROVIDER=mock` / `SPEECH_PROVIDER=mock` as the committed defaults, matching Section 18's "must run without external API credentials" requirement
+-
+-## Known gaps not yet closed
+-
+-- `alembic` migrations don't exist yet — only the raw `schema.sql` (Phase 3). Section 15 asked for migrations specifically.
+-- `learner_events` as its own table (Section 15/11) doesn't exist — `agent_logs` exists but isn't the same thing as a generic event stream. `GET /progress/{user_id}` currently returns `recent_sessions: null` because of this gap — flagged in the endpoint's own code comment rather than faked.
+-- No integration/E2E test exists yet (Section 22) — it needs a running stack (Postgres/Redis/Qdrant + the FastAPI app) to execute against, which this sandbox can't provide.
+-- `AgentContext` / `AgentResult` / `AgentEvent` dataclasses from Section 5 were never formalized — agents currently pass plain dicts. Works, but doesn't match the spec's exact contract.
+-- Authentication edge-case tests (Section 14: expired token, invalid token, wrong user ID) aren't written yet — only the happy-path register/login exists.
+-
+-## Future improvements
+-
+-In order: `AgentContext`/`AgentResult` dataclasses → `learner_events` table
+-+ migrations (alembic) → auth edge-case tests → E2E test → then the full
+-docker-compose validation pass once you have network/Docker to run it.
+diff --git a/patch_v2/backend/.env.example b/patch_v2/backend/.env.example
+deleted file mode 100644
+index 3f02e98..0000000
+--- a/patch_v2/backend/.env.example
++++ /dev/null
+@@ -1,27 +0,0 @@
+-ENV=local
+-DEBUG=false
+-
+-SECRET_KEY=changeme-generate-a-real-random-secret
+-
+-POSTGRES_USER=english_platform
+-POSTGRES_PASSWORD=changeme
+-POSTGRES_DB=english_platform
+-POSTGRES_HOST=postgres
+-POSTGRES_PORT=5432
+-
+-REDIS_HOST=redis
+-REDIS_PORT=6379
+-REDIS_PASSWORD=changeme
+-
+-QDRANT_HOST=qdrant
+-QDRANT_PORT=6333
+-
+-# mock (default, no key needed) | azure
+-SPEECH_PROVIDER=mock
+-AZURE_SPEECH_KEY=
+-AZURE_SPEECH_REGION=
+-
+-# mock (default, no key needed) | openai | azure | anthropic
+-LLM_PROVIDER=mock
+-LLM_API_KEY=
+-LLM_MODEL=claude-sonnet-4-6
+diff --git a/patch_v2/backend/app/api/v1/endpoints/grammar.py b/patch_v2/backend/app/api/v1/endpoints/grammar.py
+deleted file mode 100644
+index d897158..0000000
+--- a/patch_v2/backend/app/api/v1/endpoints/grammar.py
++++ /dev/null
+@@ -1,28 +0,0 @@
+-from fastapi import APIRouter, Depends
+-from pydantic import BaseModel
+-
+-from app.api.dependencies import get_current_user
+-from app.api.dependencies_agents import get_grammar_agent
+-from app.models.user import User
+-from app.agents.grammar_agent import GrammarAgent
+-
+-router = APIRouter(prefix="/grammar", tags=["grammar"])
+-
+-
+-class GrammarCheckRequest(BaseModel):
+-    text: str
+-
+-
+-@router.post("/check")
+-async def check_grammar(
+-    data: GrammarCheckRequest,
+-    current_user: User = Depends(get_current_user),
+-    grammar_agent: GrammarAgent = Depends(get_grammar_agent),
+-):
+-    """Direct grammar check, independent of the conversation/turn flow."""
+-    result = await grammar_agent.run({
+-        "text": data.text,
+-        "user_id": current_user.id,
+-        "conversation_id": None,
+-    })
+-    return result
+diff --git a/patch_v2/backend/app/api/v1/endpoints/learning_plan.py b/patch_v2/backend/app/api/v1/endpoints/learning_plan.py
+deleted file mode 100644
+index 449d0ca..0000000
+--- a/patch_v2/backend/app/api/v1/endpoints/learning_plan.py
++++ /dev/null
+@@ -1,28 +0,0 @@
+-import uuid
+-from fastapi import APIRouter, Depends, HTTPException
+-
+-from app.api.dependencies import get_current_user
+-from app.api.dependencies_agents import get_learning_agent, get_plan_repo
+-from app.models.user import User
+-from app.agents.learning_agent import LearningAgent
+-from app.repositories.learning_repositories import LearningPlanRepository
+-
+-router = APIRouter(prefix="/learning-plan", tags=["learning-plan"])
+-
+-
+-@router.get("/{user_id}")
+-async def get_learning_plan(
+-    user_id: uuid.UUID,
+-    current_user: User = Depends(get_current_user),
+-    plan_repo: LearningPlanRepository = Depends(get_plan_repo),
+-    learning_agent: LearningAgent = Depends(get_learning_agent),
+-):
+-    if user_id != current_user.id:
+-        raise HTTPException(status_code=403, detail="Cannot view another user's learning plan")
+-
+-    existing = await plan_repo.get_active_plan(user_id)
+-    if existing:
+-        return {"plan_id": str(existing.id), "plan_details": existing.plan_details}
+-
+-    # No plan yet -> generate one on first request rather than 404ing
+-    return await learning_agent.run({"user_id": user_id})
+diff --git a/patch_v2/backend/app/api/v1/endpoints/progress.py b/patch_v2/backend/app/api/v1/endpoints/progress.py
+deleted file mode 100644
+index fde2784..0000000
+--- a/patch_v2/backend/app/api/v1/endpoints/progress.py
++++ /dev/null
+@@ -1,36 +0,0 @@
+-import uuid
+-from fastapi import APIRouter, Depends, HTTPException
+-
+-from app.api.dependencies import get_current_user
+-from app.api.dependencies_agents import get_grammar_repo, get_vocab_repo
+-from app.models.user import User
+-from app.repositories.learning_repositories import GrammarErrorRepository, VocabularyRepository
+-
+-router = APIRouter(prefix="/progress", tags=["progress"])
+-
+-
+-@router.get("/{user_id}")
+-async def get_progress(
+-    user_id: uuid.UUID,
+-    current_user: User = Depends(get_current_user),
+-    grammar_repo: GrammarErrorRepository = Depends(get_grammar_repo),
+-    vocab_repo: VocabularyRepository = Depends(get_vocab_repo),
+-):
+-    if user_id != current_user.id:
+-        raise HTTPException(status_code=403, detail="Cannot view another user's progress")
+-
+-    error_counts = await grammar_repo.get_error_type_counts(user_id)
+-    low_mastery = await vocab_repo.get_low_mastery_words(user_id, limit=100)
+-
+-    avg_mastery = (
+-        sum(w.mastery_score for w in low_mastery) / len(low_mastery) if low_mastery else 0.0
+-    )
+-
+-    return {
+-        "grammar_error_counts": error_counts,
+-        "vocabulary_mastery_avg": round(avg_mastery, 3),
+-        # Section 15 flagged: this should come from a proper learner_events
+-        # table with session-level granularity. Placeholder until that
+-        # table exists — flagged here rather than silently faked.
+-        "recent_sessions": None,
+-    }
+diff --git a/patch_v2/backend/app/api/v1/endpoints/speech.py b/patch_v2/backend/app/api/v1/endpoints/speech.py
+deleted file mode 100644
+index 0e7f7f0..0000000
+--- a/patch_v2/backend/app/api/v1/endpoints/speech.py
++++ /dev/null
+@@ -1,59 +0,0 @@
+-from fastapi import APIRouter, Depends, UploadFile, File
+-from fastapi.responses import Response
+-from pydantic import BaseModel
+-
+-from app.api.dependencies import get_current_user
+-from app.models.user import User
+-from app.core.config import settings
+-from app.services.speech_providers.base import get_speech_provider
+-
+-router = APIRouter(prefix="/speech", tags=["speech"])
+-
+-
+-def _provider():
+-    # SPEECH_PROVIDER env var selects mock vs azure — mock has zero
+-    # external dependencies (Section 18).
+-    provider_name = getattr(settings, "SPEECH_PROVIDER", "mock")
+-    return get_speech_provider(provider_name)
+-
+-
+-@router.post("/transcribe")
+-async def transcribe(
+-    audio: UploadFile = File(...),
+-    current_user: User = Depends(get_current_user),
+-):
+-    audio_bytes = await audio.read()
+-    result = await _provider().transcribe(audio_bytes)
+-    return {"text": result.text, "audio_url": result.audio_url, "confidence": result.confidence}
+-
+-
+-class SynthesizeRequest(BaseModel):
+-    text: str
+-
+-
+-@router.post("/synthesize")
+-async def synthesize(
+-    data: SynthesizeRequest,
+-    current_user: User = Depends(get_current_user),
+-):
+-    audio_bytes = await _provider().synthesize(data.text)
+-    return Response(content=audio_bytes, media_type="audio/wav")
+-
+-
+-class PronunciationRequest(BaseModel):
+-    reference_text: str
+-
+-
+-@router.post("/pronunciation")
+-async def assess_pronunciation(
+-    reference_text: str,
+-    audio: UploadFile = File(...),
+-    current_user: User = Depends(get_current_user),
+-):
+-    audio_bytes = await audio.read()
+-    result = await _provider().assess_pronunciation(audio_bytes, reference_text)
+-    return {
+-        "overall_score": result.overall_score,
+-        "word_scores": result.word_scores,
+-        "feedback": result.feedback,
+-    }
+diff --git a/patch_v2/backend/app/api/v1/endpoints/vocabulary.py b/patch_v2/backend/app/api/v1/endpoints/vocabulary.py
+deleted file mode 100644
+index a157ee8..0000000
+--- a/patch_v2/backend/app/api/v1/endpoints/vocabulary.py
++++ /dev/null
+@@ -1,46 +0,0 @@
+-from fastapi import APIRouter, Depends
+-from pydantic import BaseModel
+-
+-from app.api.dependencies import get_current_user
+-from app.api.dependencies_agents import get_vocabulary_agent, get_vocab_repo
+-from app.models.user import User
+-from app.agents.vocabulary_agent import VocabularyAgent
+-from app.repositories.learning_repositories import VocabularyRepository
+-
+-router = APIRouter(prefix="/vocabulary", tags=["vocabulary"])
+-
+-
+-@router.get("/{word}")
+-async def lookup_word(
+-    word: str,
+-    current_user: User = Depends(get_current_user),
+-    vocabulary_agent: VocabularyAgent = Depends(get_vocabulary_agent),
+-):
+-    return await vocabulary_agent.run({"word": word, "user_id": current_user.id})
+-
+-
+-class VocabularyLearnRequest(BaseModel):
+-    word: str
+-    mastery_score: float = 0.0
+-
+-
+-@router.post("/learn")
+-async def mark_word_learned(
+-    data: VocabularyLearnRequest,
+-    current_user: User = Depends(get_current_user),
+-    vocab_repo: VocabularyRepository = Depends(get_vocab_repo),
+-):
+-    """Explicitly mark a word as learned/reviewed (distinct from a passive lookup)."""
+-    existing = await vocab_repo.get_by_user_and_word(current_user.id, data.word)
+-    if existing:
+-        existing.mastery_score = data.mastery_score
+-        await vocab_repo.db.commit()
+-        return {"word": data.word, "mastery_score": data.mastery_score, "created": False}
+-
+-    entry = await vocab_repo.create(
+-        user_id=current_user.id,
+-        word=data.word,
+-        source="learned_new",
+-        mastery_score=data.mastery_score,
+-    )
+-    return {"word": entry.word, "mastery_score": entry.mastery_score, "created": True}
+diff --git a/patch_v2/backend/app/api/v1/router.py b/patch_v2/backend/app/api/v1/router.py
+deleted file mode 100644
+index 64ad9aa..0000000
+--- a/patch_v2/backend/app/api/v1/router.py
++++ /dev/null
+@@ -1,14 +0,0 @@
+-from fastapi import APIRouter
+-from app.api.v1.endpoints import auth, conversation, grammar, vocabulary, learning_plan, progress, speech
+-
+-api_router = APIRouter(prefix="/api/v1")
+-api_router.include_router(auth.router)
+-api_router.include_router(conversation.router)
+-api_router.include_router(grammar.router)
+-api_router.include_router(vocabulary.router)
+-api_router.include_router(learning_plan.router)
+-api_router.include_router(progress.router)
+-api_router.include_router(speech.router)
+-
+-# Still not implemented: assessment_results endpoints (no assessment
+-# agent exists yet — only grammar/vocabulary/tutor/learning agents do).
+diff --git a/patch_v2/backend/app/core/config.py b/patch_v2/backend/app/core/config.py
+deleted file mode 100644
+index 5b64a71..0000000
+--- a/patch_v2/backend/app/core/config.py
++++ /dev/null
+@@ -1,81 +0,0 @@
+-"""
+-Centralized configuration. Reads from environment variables / .env file.
+-Every other module imports `settings` from here — never os.getenv() scattered
+-around the codebase.
+-"""
+-from pydantic_settings import BaseSettings, SettingsConfigDict
+-
+-
+-class Settings(BaseSettings):
+-    # App
+-    APP_NAME: str = "English Learning Platform"
+-    ENV: str = "production"  # local | staging | production
+-    DEBUG: bool = False
+-
+-    # Auth
+-    SECRET_KEY: str
+-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24h
+-
+-    # Postgres
+-    POSTGRES_USER: str
+-    POSTGRES_PASSWORD: str
+-    POSTGRES_DB: str
+-    POSTGRES_HOST: str = "postgres"  # docker service name, not localhost
+-    POSTGRES_PORT: int = 5432
+-
+-    # Redis
+-    REDIS_HOST: str = "redis"
+-    REDIS_PORT: int = 6379
+-    REDIS_PASSWORD: str
+-
+-    # Qdrant
+-    QDRANT_HOST: str = "qdrant"
+-    QDRANT_PORT: int = 6333
+-
+-    # Azure Speech (only required when SPEECH_PROVIDER=azure)
+-    AZURE_SPEECH_KEY: str = ""
+-    AZURE_SPEECH_REGION: str = ""
+-
+-    # LLM provider (used by agents in Phase 5)
+-    LLM_PROVIDER: str = "mock"  # mock | openai | azure | anthropic — Section 18 requires mock to work with no key
+-    LLM_API_KEY: str = ""       # only required when LLM_PROVIDER != "mock"
+-    LLM_MODEL: str = "claude-sonnet-4-6"
+-
+-    # Speech provider (Section 18 — same mock-by-default requirement)
+-    SPEECH_PROVIDER: str = "mock"  # mock | azure
+-
+-    @property
+-    def DATABASE_URL(self) -> str:
+-        return (
+-            f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+-            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+-        )
+-
+-    @property
+-    def REDIS_URL(self) -> str:
+-        return f"redis://:{self.REDIS_PASSWORD}@{self.REDIS_HOST}:{self.REDIS_PORT}/0"
+-
+-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+-
+-
+-def _validate_provider_config(s: "Settings") -> None:
+-    """
+-    Section 20: fail loudly and specifically at startup, not with a buried
+-    stack trace mid-request when an agent first tries to use a provider.
+-    """
+-    problems = []
+-    if s.LLM_PROVIDER != "mock" and not s.LLM_API_KEY:
+-        problems.append(f"LLM_PROVIDER={s.LLM_PROVIDER} requires LLM_API_KEY to be set")
+-    if s.SPEECH_PROVIDER != "mock" and not (s.AZURE_SPEECH_KEY and s.AZURE_SPEECH_REGION):
+-        problems.append(
+-            f"SPEECH_PROVIDER={s.SPEECH_PROVIDER} requires AZURE_SPEECH_KEY and AZURE_SPEECH_REGION"
+-        )
+-    if problems:
+-        raise RuntimeError(
+-            "Missing required configuration:\n  - " + "\n  - ".join(problems) +
+-            "\n\nSet these in your .env, or use LLM_PROVIDER=mock / SPEECH_PROVIDER=mock for local dev."
+-        )
+-
+-
+-settings = Settings()
+-_validate_provider_config(settings)
+diff --git a/patch_v2/backend/app/main.py b/patch_v2/backend/app/main.py
+deleted file mode 100644
+index 4d42745..0000000
+--- a/patch_v2/backend/app/main.py
++++ /dev/null
+@@ -1,62 +0,0 @@
+-from fastapi import FastAPI
+-from fastapi.middleware.cors import CORSMiddleware
+-
+-from app.core.config import settings
+-from app.api.v1.router import api_router
+-
+-app = FastAPI(title=settings.APP_NAME, debug=settings.DEBUG)
+-
+-app.add_middleware(
+-    CORSMiddleware,
+-    allow_origins=["https://yourdomain.com"],  # tighten before going live
+-    allow_credentials=True,
+-    allow_methods=["*"],
+-    allow_headers=["*"],
+-)
+-
+-app.include_router(api_router)
+-
+-
+-@app.get("/health")
+-async def health_check():
+-    """Liveness: is the process up and serving requests at all."""
+-    return {"status": "ok"}
+-
+-
+-@app.get("/ready")
+-async def readiness_check():
+-    """
+-    Readiness: are the dependencies this app actually needs reachable.
+-    Distinct from /health on purpose (Section 17) — a container can be
+-    alive but not ready (e.g. DB still starting up during a rolling deploy).
+-    """
+-    from app.core.database import engine
+-    from app.core.redis_client import redis_client
+-    from app.core.qdrant_client import qdrant_client
+-    from sqlalchemy import text
+-
+-    checks: dict[str, str] = {}
+-
+-    try:
+-        async with engine.connect() as conn:
+-            await conn.execute(text("SELECT 1"))
+-        checks["postgres"] = "ok"
+-    except Exception as e:
+-        checks["postgres"] = f"error: {e}"
+-
+-    try:
+-        await redis_client.ping()
+-        checks["redis"] = "ok"
+-    except Exception as e:
+-        checks["redis"] = f"error: {e}"
+-
+-    try:
+-        qdrant_client.get_collections()
+-        checks["qdrant"] = "ok"
+-    except Exception as e:
+-        checks["qdrant"] = f"error: {e}"
+-
+-    all_ok = all(v == "ok" for v in checks.values())
+-    status_code = 200 if all_ok else 503
+-    from fastapi.responses import JSONResponse
+-    return JSONResponse(status_code=status_code, content={"ready": all_ok, "checks": checks})
+diff --git a/patch_v2/backend/app/services/speech_providers/__init__.py b/patch_v2/backend/app/services/speech_providers/__init__.py
+deleted file mode 100644
+index e69de29..0000000
+diff --git a/patch_v2/backend/app/services/speech_providers/base.py b/patch_v2/backend/app/services/speech_providers/base.py
+deleted file mode 100644
+index b40796a..0000000
+--- a/patch_v2/backend/app/services/speech_providers/base.py
++++ /dev/null
+@@ -1,72 +0,0 @@
+-"""
+-SpeechProvider abstraction (Section 3/18) — mirrors LLMProvider exactly.
+-MockSpeechProvider has zero external dependencies so voice practice is
+-testable without Azure credentials.
+-"""
+-from abc import ABC, abstractmethod
+-from dataclasses import dataclass
+-
+-
+-@dataclass
+-class TranscriptionResult:
+-    text: str
+-    audio_url: str
+-    confidence: float
+-
+-
+-@dataclass
+-class PronunciationResult:
+-    overall_score: float          # 0-100
+-    word_scores: dict[str, float]
+-    feedback: str
+-
+-
+-class SpeechProvider(ABC):
+-    @abstractmethod
+-    async def transcribe(self, audio_bytes: bytes) -> TranscriptionResult: ...
+-
+-    @abstractmethod
+-    async def synthesize(self, text: str) -> bytes: ...
+-
+-    @abstractmethod
+-    async def assess_pronunciation(self, audio_bytes: bytes, reference_text: str) -> PronunciationResult: ...
+-
+-
+-class MockSpeechProvider(SpeechProvider):
+-    """
+-    Deterministic per Section 18: same input size -> same shape of output,
+-    so tests don't flake. Real Azure implementation lives alongside this
+-    and is selected by SPEECH_PROVIDER=azure in .env.
+-    """
+-
+-    async def transcribe(self, audio_bytes: bytes) -> TranscriptionResult:
+-        # No real STT here — deterministic placeholder so the pipeline
+-        # (upload -> transcribe -> conversation turn) is fully testable.
+-        return TranscriptionResult(
+-            text="[mock transcription] this is a placeholder transcript",
+-            audio_url=f"mock://audio/{len(audio_bytes)}-bytes",
+-            confidence=0.95,
+-        )
+-
+-    async def synthesize(self, text: str) -> bytes:
+-        # Deterministic fake audio payload — enough bytes to prove the
+-        # contract works end-to-end without a real TTS call.
+-        return f"MOCK_AUDIO::{text[:50]}".encode()
+-
+-    async def assess_pronunciation(self, audio_bytes: bytes, reference_text: str) -> PronunciationResult:
+-        words = reference_text.split()
+-        word_scores = {w: 90.0 for w in words}  # deterministic "good" score
+-        return PronunciationResult(
+-            overall_score=90.0,
+-            word_scores=word_scores,
+-            feedback="Mock pronunciation feedback — sounds clear overall.",
+-        )
+-
+-
+-def get_speech_provider(provider_name: str = "mock") -> SpeechProvider:
+-    if provider_name == "mock":
+-        return MockSpeechProvider()
+-    raise NotImplementedError(
+-        f"Provider '{provider_name}' requires azure-cognitiveservices-speech "
+-        f"installed and AZURE_SPEECH_KEY/AZURE_SPEECH_REGION configured."
+-    )
+-- 
+2.43.0
+

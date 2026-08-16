@@ -1,0 +1,416 @@
+From 0003b50b445c7535b6aac7f35cdafb2d2e9ab301 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:19:25 +0000
+Subject: [PATCH 02/15] Wire the tested modules into the app: mock LLM
+ provider, IntentRouter, extract_target_word, learning_scoring; lazy-init
+ LanguageTool and SentenceTransformer
+
+---
+ backend/app/agents/grammar_agent.py    | 85 +++++++++++++++++++++++++-
+ backend/app/agents/intent_agent.py     | 29 +++------
+ backend/app/agents/learning_agent.py   | 21 +++----
+ backend/app/agents/orchestrator.py     | 11 ++--
+ backend/app/agents/vocabulary_agent.py | 41 ++++++++++---
+ backend/app/services/llm_client.py     | 59 ++++++++++++++----
+ 6 files changed, 190 insertions(+), 56 deletions(-)
+
+diff --git a/backend/app/agents/grammar_agent.py b/backend/app/agents/grammar_agent.py
+index 6b9a414..31f5fe3 100644
+--- a/backend/app/agents/grammar_agent.py
++++ b/backend/app/agents/grammar_agent.py
+@@ -5,21 +5,60 @@ Grammar Agent — two-stage per Phase 1 design:
+      replacement suggestion), to generate a human-readable explanation
+ Persists findings to grammar_errors (Phase 3 schema) via the repository
+ passed in at construction.
++
++LanguageTool is initialized lazily (NOT at import time): it needs a Java
++runtime and downloads ~250MB on first use, so import-time init would make
++`from app.main import app` hang or crash in any environment without Java.
++If LanguageTool is unavailable, a small built-in rule table keeps the
++endpoint functional (clearly weaker — logged as a warning once).
+ """
++import logging
++import re
+ from typing import Any
+-import language_tool_python
+ 
+ from app.agents.base_agent import BaseAgent
+ from app.repositories.learning_repositories import GrammarErrorRepository
+ from app.services.llm_client import complete
+ 
+-_tool = language_tool_python.LanguageTool("en-US")
++logger = logging.getLogger(__name__)
++
++_tool = None
++_tool_failed = False
+ 
+ EXPLAIN_SYSTEM_PROMPT = (
+     "You are a friendly English tutor. Explain ONE grammar correction in "
+     "1-2 short sentences, simple language, no jargon. Be encouraging."
+ )
+ 
++# Fallback rules for when LanguageTool can't run (no Java / no network).
++# Deliberately small: it keeps /grammar/check working in minimal
++# environments, it is not a substitute for LanguageTool in production.
++_FALLBACK_RULES: list[tuple[re.Pattern, str, str]] = [
++    (re.compile(r"\bhave went\b", re.I), "have gone", "VERB_FORM"),
++    (re.compile(r"\bI doesn't\b", re.I), "I don't", "SUBJECT_VERB_AGREEMENT"),
++    (re.compile(r"\bshe don't\b", re.I), "she doesn't", "SUBJECT_VERB_AGREEMENT"),
++    (re.compile(r"\bhe don't\b", re.I), "he doesn't", "SUBJECT_VERB_AGREEMENT"),
++    (re.compile(r"\bmore better\b", re.I), "better", "DOUBLE_COMPARATIVE"),
++    (re.compile(r"\ba ([aeiouAEIOU]\w+)\b"), r"an \1", "ARTICLE"),
++]
++
++
++def _get_tool():
++    """Lazily create the shared LanguageTool instance; None if unavailable."""
++    global _tool, _tool_failed
++    if _tool is None and not _tool_failed:
++        try:
++            import language_tool_python
++            _tool = language_tool_python.LanguageTool("en-US")
++        except Exception as exc:
++            _tool_failed = True
++            logger.warning(
++                "LanguageTool unavailable (%s) — falling back to built-in "
++                "rule table. Install a Java runtime for full grammar checking.",
++                exc,
++            )
++    return _tool
++
+ 
+ class GrammarAgent(BaseAgent):
+     name = "grammar_agent"
+@@ -32,7 +71,15 @@ class GrammarAgent(BaseAgent):
+         user_id = payload["user_id"]
+         conversation_id = payload.get("conversation_id")
+ 
+-        matches = _tool.check(text)
++        tool = _get_tool()
++        if tool is not None:
++            return await self._run_languagetool(tool, text, user_id, conversation_id)
++        return await self._run_fallback(text, user_id, conversation_id)
++
++    async def _run_languagetool(self, tool, text: str, user_id, conversation_id) -> dict[str, Any]:
++        import language_tool_python
++
++        matches = tool.check(text)
+         if not matches:
+             return {"errors": [], "corrected_text": text}
+ 
+@@ -67,3 +114,35 @@ class GrammarAgent(BaseAgent):
+             })
+ 
+         return {"errors": errors_out, "corrected_text": corrected_text}
++
++    async def _run_fallback(self, text: str, user_id, conversation_id) -> dict[str, Any]:
++        corrected_text = text
++        errors_out = []
++
++        for pattern, replacement, error_type in _FALLBACK_RULES:
++            match = pattern.search(corrected_text)
++            if not match:
++                continue
++            fixed = pattern.sub(replacement, corrected_text, count=1)
++            explanation = await complete(
++                system=EXPLAIN_SYSTEM_PROMPT,
++                user_message=f"Sentence: \"{text}\"\nIssue flagged: {error_type}",
++                max_tokens=120,
++            )
++            error_record = await self.grammar_repo.create(
++                user_id=user_id,
++                conversation_id=conversation_id,
++                original_text=match.group(0),
++                corrected_text=pattern.sub(replacement, match.group(0)),
++                error_type=error_type,
++                explanation=explanation,
++                severity=3,
++            )
++            errors_out.append({
++                "error_type": error_type,
++                "explanation": explanation,
++                "id": str(error_record.id),
++            })
++            corrected_text = fixed
++
++        return {"errors": errors_out, "corrected_text": corrected_text}
+diff --git a/backend/app/agents/intent_agent.py b/backend/app/agents/intent_agent.py
+index 3082bd9..211f9d6 100644
+--- a/backend/app/agents/intent_agent.py
++++ b/backend/app/agents/intent_agent.py
+@@ -1,31 +1,22 @@
+ """
+ Intent Agent — deliberately NOT an LLM call. Per Phase 1's design decision,
+-this needs to be cheap and fast since every single message passes through
+-it. Rule/keyword-based first pass; falls back to 'conversation' (routes to
+-Tutor Agent) when nothing else matches, since free chat is the safe default.
++this needs to be cheap and fast since every single message passes through it.
++
++The actual classification logic lives in IntentRouter (app/agents/
++intent_router.py) — the pure, unit-tested rule engine. This class is only
++the BaseAgent adapter so the orchestrator can log it like every other agent.
+ """
+-import re
+ from typing import Any
++
+ from app.agents.base_agent import BaseAgent
++from app.agents.intent_router import IntentRouter
+ 
+-GRAMMAR_MARKERS = re.compile(r"\b(correct|grammar|fix my sentence|is this right|check this)\b", re.I)
+-VOCAB_MARKERS = re.compile(r"\b(mean|meaning|synonym|define|definition|what does .* mean|vocabulary)\b", re.I)
+-LEARNING_MARKERS = re.compile(r"\b(learning plan|my progress|how am i doing|study plan|weak(ness)?)\b", re.I)
++_router = IntentRouter()
+ 
+ 
+ class IntentAgent(BaseAgent):
+     name = "intent_agent"
+ 
+     async def run(self, payload: dict[str, Any]) -> dict[str, Any]:
+-        text = payload["text"]
+-
+-        if LEARNING_MARKERS.search(text):
+-            intent = "learning_plan"
+-        elif GRAMMAR_MARKERS.search(text):
+-            intent = "grammar"
+-        elif VOCAB_MARKERS.search(text):
+-            intent = "vocabulary"
+-        else:
+-            intent = "conversation"
+-
+-        return {"intent": intent, "confidence": 0.7 if intent != "conversation" else 0.5}
++        result = _router.route(payload["text"])
++        return {"intent": result.intent, "confidence": result.confidence}
+diff --git a/backend/app/agents/learning_agent.py b/backend/app/agents/learning_agent.py
+index c2a898b..7552c58 100644
+--- a/backend/app/agents/learning_agent.py
++++ b/backend/app/agents/learning_agent.py
+@@ -3,12 +3,15 @@ Learning Agent — reads grammar_errors and vocabulary_history, scores weak
+ areas (simple weighted frequency scoring — deliberately NOT a heavy model,
+ per Phase 1: "simple scoring, nothing fancy"), and writes/updates a row in
+ learning_plan.
++
++Scoring lives in app/agents/learning_scoring.py — the pure, unit-tested,
++dependency-free module (Section 10 explicitly replaced the sklearn
++MinMaxScaler with it: every number must be explainable to a user).
+ """
+ from typing import Any
+-from sklearn.preprocessing import MinMaxScaler
+-import numpy as np
+ 
+ from app.agents.base_agent import BaseAgent
++from app.agents.learning_scoring import rank_weak_areas, recommend_daily_minutes
+ from app.repositories.learning_repositories import (
+     GrammarErrorRepository,
+     VocabularyRepository,
+@@ -35,19 +38,15 @@ class LearningAgent(BaseAgent):
+         error_counts = await self.grammar_repo.get_error_type_counts(user_id)
+         weak_words = await self.vocab_repo.get_low_mastery_words(user_id, limit=10)
+ 
+-        if error_counts:
+-            types = list(error_counts.keys())
+-            counts = np.array([[c] for c in error_counts.values()], dtype=float)
+-            scaled = MinMaxScaler().fit_transform(counts).flatten()
+-            ranked_errors = sorted(zip(types, scaled), key=lambda x: -x[1])
+-            top_error_types = [t for t, _ in ranked_errors[:3]]
+-        else:
+-            top_error_types = []
++        top_error_types = rank_weak_areas(error_counts, top_n=3)
+ 
+         plan_details = {
+             "focus_grammar_rules": top_error_types,
+             "review_words": [w.word for w in weak_words],
+-            "recommended_daily_minutes": 15,
++            "recommended_daily_minutes": recommend_daily_minutes(
++                recent_session_count=1,  # session-level tracking needs learner_events (open gap)
++                weak_area_count=len(top_error_types) + len(weak_words),
++            ),
+             "generated_from": {
+                 "grammar_error_count": len(error_counts),
+                 "low_mastery_word_count": len(weak_words),
+diff --git a/backend/app/agents/orchestrator.py b/backend/app/agents/orchestrator.py
+index f382ad0..03ec7c3 100644
+--- a/backend/app/agents/orchestrator.py
++++ b/backend/app/agents/orchestrator.py
+@@ -13,6 +13,7 @@ import uuid
+ from typing import Any
+ 
+ from app.agents.base_agent import BaseAgent
++from app.agents.vocabulary_extraction import extract_target_word
+ from app.repositories.learning_repositories import AgentLogRepository
+ 
+ 
+@@ -74,13 +75,15 @@ async def handle_message(
+             user_id, log_repo,
+         )
+     elif intent == "vocabulary":
+-        # naive extraction: last word in message — a real implementation
+-        # would use spaCy NER/noun-chunking here, kept simple for Phase 5
+-        word = text.strip().split()[-1].strip("?.! ")
++        # Pattern-based extraction (Section 8's fix) with a last-word
++        # fallback for phrasings the patterns don't cover.
++        word = extract_target_word(text) or text.strip().split()[-1].strip("?.! ")
+         result = await _run_logged(
+             vocabulary_agent, {"word": word, "user_id": user_id}, user_id, log_repo
+         )
+-    elif intent == "learning_plan":
++    elif intent in ("learning_plan", "progress"):
++        # Both are answered from the Learning Agent's view of the user's
++        # weak areas; a dedicated progress agent doesn't exist (yet).
+         result = await _run_logged(
+             learning_agent, {"user_id": user_id}, user_id, log_repo
+         )
+diff --git a/backend/app/agents/vocabulary_agent.py b/backend/app/agents/vocabulary_agent.py
+index a3a9ab3..7124fe7 100644
+--- a/backend/app/agents/vocabulary_agent.py
++++ b/backend/app/agents/vocabulary_agent.py
+@@ -3,16 +3,25 @@ Vocabulary Agent — embeds the query with sentence-transformers, searches
+ the `vocabulary_knowledge` Qdrant collection (Phase 3 §3.4) for related
+ words/synonyms, then asks the LLM for a fresh example sentence tailored to
+ the user. Writes the lookup to vocabulary_history.
++
++The embedding model is loaded lazily (NOT at import time): the first load
++downloads ~90MB from Hugging Face and takes seconds, which must not block
++`from app.main import app`. Qdrant search failures (service down, empty
++collection) degrade gracefully instead of 500ing the whole lookup — the
++word can still be recorded and given an example sentence.
+ """
++import logging
+ from typing import Any
+-from sentence_transformers import SentenceTransformer
++
+ from qdrant_client import QdrantClient
+ 
+ from app.agents.base_agent import BaseAgent
+ from app.repositories.learning_repositories import VocabularyRepository
+ from app.services.llm_client import complete
+ 
+-_embedder = SentenceTransformer("all-MiniLM-L6-v2")  # 384-dim, matches Phase 3 collection config
++logger = logging.getLogger(__name__)
++
++_embedder = None
+ 
+ EXAMPLE_SYSTEM_PROMPT = (
+     "You are an English vocabulary tutor. Given a word and its definition, "
+@@ -20,6 +29,15 @@ EXAMPLE_SYSTEM_PROMPT = (
+ )
+ 
+ 
++def _get_embedder():
++    global _embedder
++    if _embedder is None:
++        from sentence_transformers import SentenceTransformer
++        # 384-dim, matches Phase 3 collection config
++        _embedder = SentenceTransformer("all-MiniLM-L6-v2")
++    return _embedder
++
++
+ class VocabularyAgent(BaseAgent):
+     name = "vocabulary_agent"
+ 
+@@ -27,18 +45,27 @@ class VocabularyAgent(BaseAgent):
+         self.vocab_repo = vocab_repo
+         self.qdrant = qdrant
+ 
++    def _search_knowledge(self, word: str) -> list:
++        try:
++            vector = _get_embedder().encode(word).tolist()
++            return self.qdrant.query_points(
++                collection_name="vocabulary_knowledge", query=vector, limit=5
++            ).points
++        except Exception as exc:
++            # Qdrant down / collection missing / model unavailable — the
++            # lookup still works, just without semantic neighbors.
++            logger.warning("vocabulary knowledge search unavailable: %s", exc)
++            return []
++
+     async def run(self, payload: dict[str, Any]) -> dict[str, Any]:
+         word = payload["word"]
+         user_id = payload["user_id"]
+ 
+-        vector = _embedder.encode(word).tolist()
+-        hits = self.qdrant.query_points(
+-            collection_name="vocabulary_knowledge", query=vector, limit=5
+-        ).points
++        hits = self._search_knowledge(word)
+ 
+         related = [
+             {"word": h.payload.get("word"), "score": round(h.score, 3)}
+-            for h in hits if h.payload.get("word", "").lower() != word.lower()
++            for h in hits if (h.payload.get("word") or "").lower() != word.lower()
+         ]
+ 
+         definition = hits[0].payload.get("definition") if hits else None
+diff --git a/backend/app/services/llm_client.py b/backend/app/services/llm_client.py
+index 6dedfe3..21a874a 100644
+--- a/backend/app/services/llm_client.py
++++ b/backend/app/services/llm_client.py
+@@ -1,19 +1,54 @@
+ """
+-Single wrapper around the Anthropic API — agents call this instead of
+-constructing their own client, so model choice, retries, and token limits
+-are controlled in one place.
++Single wrapper around the configured LLM provider — agents call `complete()`
++instead of constructing their own client, so provider choice, model choice,
++and token limits are controlled in one place.
++
++Provider selection follows LLM_PROVIDER (Section 18): `mock` (default) has
++zero external dependencies and requires no key, so local dev, CI, and the
++first droplet deploy all work without credentials. `anthropic` is imported
++lazily so the package is only required when actually selected.
+ """
+-from anthropic import AsyncAnthropic
+ from app.core.config import settings
++from app.services.llm_providers.base import LLMProvider, MockLLMProvider
++
++
++class AnthropicProvider(LLMProvider):
++    def __init__(self, api_key: str, model: str):
++        # Lazy import: `anthropic` is only installed/required when
++        # LLM_PROVIDER=anthropic — mock mode must not need it.
++        from anthropic import AsyncAnthropic
++
++        self._client = AsyncAnthropic(api_key=api_key)
++        self._model = model
++
++    async def complete(self, system: str, user_message: str, max_tokens: int = 500) -> str:
++        response = await self._client.messages.create(
++            model=self._model,
++            max_tokens=max_tokens,
++            system=system,
++            messages=[{"role": "user", "content": user_message}],
++        )
++        return "".join(block.text for block in response.content if block.type == "text")
++
++
++_provider: LLMProvider | None = None
++
+ 
+-_client = AsyncAnthropic(api_key=settings.LLM_API_KEY)
++def get_provider() -> LLMProvider:
++    global _provider
++    if _provider is None:
++        if settings.LLM_PROVIDER == "mock":
++            _provider = MockLLMProvider()
++        elif settings.LLM_PROVIDER == "anthropic":
++            _provider = AnthropicProvider(api_key=settings.LLM_API_KEY, model=settings.LLM_MODEL)
++        else:
++            # openai / azure would slot in here the same way
++            raise RuntimeError(
++                f"LLM_PROVIDER={settings.LLM_PROVIDER!r} is not implemented — "
++                f"use 'mock' or 'anthropic'."
++            )
++    return _provider
+ 
+ 
+ async def complete(system: str, user_message: str, max_tokens: int = 500) -> str:
+-    response = await _client.messages.create(
+-        model=settings.LLM_MODEL,
+-        max_tokens=max_tokens,
+-        system=system,
+-        messages=[{"role": "user", "content": user_message}],
+-    )
+-    return "".join(block.text for block in response.content if block.type == "text")
++    return await get_provider().complete(system, user_message, max_tokens=max_tokens)
+-- 
+2.43.0
+

@@ -1,0 +1,76 @@
+From 598d329a46132f3ffc669abf37e1ff6fceca3719 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 11:05:49 +0000
+Subject: [PATCH 15/15] Add COOKIE_SECURE toggle so login works over
+ http://<ip> before DNS/SSL exist; document in runbook
+
+---
+ deploy/DEPLOY.md                     | 14 ++++++++++++++
+ docker-compose.yml                   |  3 +++
+ frontend/app/api/auth/login/route.ts |  9 ++++++++-
+ 3 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/deploy/DEPLOY.md b/deploy/DEPLOY.md
+index 1000657..1fb4c3b 100644
+--- a/deploy/DEPLOY.md
++++ b/deploy/DEPLOY.md
+@@ -81,6 +81,20 @@ curl -s https://yourdomain.com/health            # {"status":"ok"}
+ # then in a browser: register -> login -> /practice/chat -> send a message
+ ```
+ 
++### Testing before you have a domain (plain http://<droplet-ip>)
++
++The login cookie is `Secure` by default, and browsers refuse Secure
++cookies over plain HTTP — login would silently fail. For IP-only testing:
++
++```bash
++echo "COOKIE_SECURE=false" >> .env
++docker compose up -d frontend        # recreate frontend with the flag
++```
++
++Then browse to `http://<droplet-ip>/register`. **Remove the line and
++recreate the frontend once HTTPS is live** — don't ship real users on an
++insecure cookie.
++
+ ## 6. Baseline operations
+ 
+ - **Backups**: `crontab -e` →
+diff --git a/docker-compose.yml b/docker-compose.yml
+index e3d0bbb..a30ffe0 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -94,6 +94,9 @@ services:
+     environment:
+       BACKEND_URL: http://backend:8000
+       NODE_ENV: production
++      # Set COOKIE_SECURE=false in .env ONLY while testing over plain
++      # http://<droplet-ip> (no domain/SSL yet). Remove once HTTPS is live.
++      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+     depends_on:
+       backend:
+         condition: service_healthy
+diff --git a/frontend/app/api/auth/login/route.ts b/frontend/app/api/auth/login/route.ts
+index 4636b19..1d1b03c 100644
+--- a/frontend/app/api/auth/login/route.ts
++++ b/frontend/app/api/auth/login/route.ts
+@@ -20,9 +20,16 @@ export async function POST(req: NextRequest) {
+ 
+   const { access_token } = await backendRes.json();
+   const res = NextResponse.json({ ok: true });
++  // COOKIE_SECURE=false allows testing over plain http://<droplet-ip>
++  // BEFORE a domain + SSL exist — browsers refuse to store Secure cookies
++  // over HTTP, which would make login silently fail. Default stays secure.
++  const secure =
++    process.env.COOKIE_SECURE !== undefined
++      ? process.env.COOKIE_SECURE === "true"
++      : process.env.NODE_ENV === "production";
+   res.cookies.set("session_token", access_token, {
+     httpOnly: true,
+-    secure: process.env.NODE_ENV === "production",
++    secure,
+     sameSite: "lax",
+     maxAge: 60 * 60 * 24, // 24h, matches backend ACCESS_TOKEN_EXPIRE_MINUTES
+     path: "/",
+-- 
+2.43.0
+

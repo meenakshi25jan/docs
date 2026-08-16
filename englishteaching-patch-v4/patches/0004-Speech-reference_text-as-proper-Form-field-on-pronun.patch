@@ -1,0 +1,38 @@
+From 98493cdcc95c5e095e5e6f8eee6963bff3807768 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:19:25 +0000
+Subject: [PATCH 04/15] Speech: reference_text as proper Form field on
+ /pronunciation
+
+---
+ backend/app/api/v1/endpoints/speech.py | 8 ++------
+ 1 file changed, 2 insertions(+), 6 deletions(-)
+
+diff --git a/backend/app/api/v1/endpoints/speech.py b/backend/app/api/v1/endpoints/speech.py
+index 0e7f7f0..fe69354 100644
+--- a/backend/app/api/v1/endpoints/speech.py
++++ b/backend/app/api/v1/endpoints/speech.py
+@@ -1,4 +1,4 @@
+-from fastapi import APIRouter, Depends, UploadFile, File
++from fastapi import APIRouter, Depends, Form, UploadFile, File
+ from fastapi.responses import Response
+ from pydantic import BaseModel
+ 
+@@ -40,13 +40,9 @@ async def synthesize(
+     return Response(content=audio_bytes, media_type="audio/wav")
+ 
+ 
+-class PronunciationRequest(BaseModel):
+-    reference_text: str
+-
+-
+ @router.post("/pronunciation")
+ async def assess_pronunciation(
+-    reference_text: str,
++    reference_text: str = Form(...),
+     audio: UploadFile = File(...),
+     current_user: User = Depends(get_current_user),
+ ):
+-- 
+2.43.0
+

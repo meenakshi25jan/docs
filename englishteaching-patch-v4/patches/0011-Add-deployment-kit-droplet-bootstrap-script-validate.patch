@@ -1,0 +1,295 @@
+From 136d6312867a16a085ce54bee3ad714da104c4da Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:29:24 +0000
+Subject: [PATCH 11/15] =?UTF-8?q?Add=20deployment=20kit:=20droplet=20boots?=
+ =?UTF-8?q?trap=20script,=20validated=20nginx=20config=20(/api/auth=20stay?=
+ =?UTF-8?q?s=20on=20Next.js=20=E2=80=94=20the=20Phase=202=20sketch=20would?=
+ =?UTF-8?q?=20404=20login),=20nightly=20backup=20script,=20full=20runbook?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ deploy/DEPLOY.md                  | 116 ++++++++++++++++++++++++++++++
+ deploy/backup.sh                  |  30 ++++++++
+ deploy/nginx/englishteaching.conf |  46 ++++++++++++
+ deploy/setup-droplet.sh           |  54 ++++++++++++++
+ 4 files changed, 246 insertions(+)
+ create mode 100644 deploy/DEPLOY.md
+ create mode 100755 deploy/backup.sh
+ create mode 100644 deploy/nginx/englishteaching.conf
+ create mode 100755 deploy/setup-droplet.sh
+
+diff --git a/deploy/DEPLOY.md b/deploy/DEPLOY.md
+new file mode 100644
+index 0000000..2ea093f
+--- /dev/null
++++ b/deploy/DEPLOY.md
+@@ -0,0 +1,116 @@
++# DEPLOY.md — DigitalOcean droplet runbook
++
++From a fresh droplet to a live, SSL-terminated site. Everything below the
++Compose boot has been validated end-to-end (31-check smoke test, full
++browser flow through Nginx); the Compose boot itself is the one step that
++has only ever run on a machine with Docker — i.e. this one.
++
++## 0. Prerequisites
++
++- Droplet: Ubuntu 24.04, 4GB RAM / 2 vCPU / 80GB (the ML deps and
++  LanguageTool's JVM want the RAM), SSH key added at creation.
++- A domain with an A record pointing at the droplet IP (needed for SSL).
++- This repo on `main` with patch_v4 applied.
++
++## 1. Bootstrap the droplet (once)
++
++```bash
++ssh root@<droplet-ip>
++bash <(curl -fsSL https://raw.githubusercontent.com/meenakshiAngel/englishteaching/main/deploy/setup-droplet.sh)
++```
++
++Installs UFW (22/80/443 only), key-only SSH, Docker + Compose plugin,
++Nginx, Certbot. Idempotent.
++
++## 2. Clone + configure
++
++```bash
++git clone https://github.com/meenakshiAngel/englishteaching /opt/englishteaching
++cd /opt/englishteaching
++cp backend/.env.example .env
++```
++
++Edit `.env` — the compose file refuses to start without the required ones:
++
++```bash
++SECRET_KEY="$(openssl rand -hex 32)"        # generate, don't invent
++POSTGRES_PASSWORD="$(openssl rand -hex 16)"
++REDIS_PASSWORD="$(openssl rand -hex 16)"
++# LLM_PROVIDER=mock / SPEECH_PROVIDER=mock are the safe defaults.
++# Switching to a real provider without its key fails loudly at startup.
++```
++
++## 3. Boot the stack
++
++```bash
++docker compose up --build -d
++docker compose ps                      # wait until backend is "healthy"
++curl http://127.0.0.1:8000/health      # {"status":"ok"}
++curl http://127.0.0.1:8000/ready       # {"ready":true, checks all ok}
++docker compose exec backend python scripts/smoke_test.py   # 31 checks
++```
++
++First boot notes:
++- `schema.sql` is applied automatically to the empty Postgres volume.
++- The 5 Qdrant collections are created by the backend at startup.
++- The first grammar check downloads LanguageTool (~250MB) inside the
++  backend container; the first vocabulary lookup downloads the embedding
++  model (~90MB). Both are one-time per container filesystem.
++
++## 4. Nginx + SSL
++
++```bash
++cp deploy/nginx/englishteaching.conf /etc/nginx/sites-available/englishteaching
++# edit server_name to your real domain
++ln -sf /etc/nginx/sites-available/englishteaching /etc/nginx/sites-enabled/
++nginx -t && systemctl reload nginx
++certbot --nginx -d yourdomain.com      # rewrites the config for 443 + renewal
++```
++
++Routing (validated — this differs from the original Phase 2 sketch):
++
++| Path | Goes to | Why |
++|---|---|---|
++| `/api/v1/*` | backend:8000 | FastAPI routes; accepts the session cookie directly |
++| `/health`, `/ready` | backend:8000 | uptime monitoring |
++| everything else (incl. `/api/auth/*`) | frontend:3000 | pages, assets, and the Next.js route handlers that set the httpOnly login cookie |
++
++Sending all of `/api/` to the backend (the original sketch) would 404
++`/api/auth/login` and make login impossible.
++
++## 5. Verify from outside
++
++```bash
++curl -s https://yourdomain.com/health            # {"status":"ok"}
++# then in a browser: register -> login -> /practice/chat -> send a message
++```
++
++## 6. Baseline operations
++
++- **Backups**: `crontab -e` →
++  `15 3 * * * /opt/englishteaching/deploy/backup.sh >> /var/log/englishteaching-backup.log 2>&1`
++  (nightly pg_dump, 7-day retention; see script for the DO Spaces copy).
++- **Monitoring**: point any uptime checker at `https://yourdomain.com/ready`
++  — it returns 503 whenever Postgres/Redis/Qdrant are unreachable.
++- **Logs**: `docker compose logs -f backend` (agent calls are also logged
++  to the `agent_logs` table with latency/status).
++
++## 7. Updating
++
++```bash
++cd /opt/englishteaching
++git pull
++docker compose up --build -d           # rebuilds changed images, restarts
++docker compose exec backend python scripts/smoke_test.py
++```
++
++`docker compose down` keeps the data volumes; only `down -v` destroys them.
++
++## Troubleshooting
++
++- `backend` unhealthy → `docker compose logs backend`. A missing required
++  env var (SECRET_KEY, passwords, or a real provider without its key)
++  fails at startup with a specific message, by design.
++- `/ready` 503 → the `checks` object names exactly which dependency is down.
++- 502 from Nginx → the compose ports bind to 127.0.0.1 only; confirm
++  `docker compose ps` shows `127.0.0.1:3000->3000` and `127.0.0.1:8000->8000`.
+diff --git a/deploy/backup.sh b/deploy/backup.sh
+new file mode 100755
+index 0000000..03f00ac
+--- /dev/null
++++ b/deploy/backup.sh
+@@ -0,0 +1,30 @@
++#!/usr/bin/env bash
++# Nightly Postgres backup (Phase 2 §2.11 baseline): pg_dump custom format,
++# 7-day local retention. Install with:
++#   crontab -e
++#   15 3 * * * /opt/englishteaching/deploy/backup.sh >> /var/log/englishteaching-backup.log 2>&1
++#
++# Optional off-droplet copy: uncomment the rclone/s3cmd line once a
++# DO Spaces bucket + credentials exist.
++
++set -euo pipefail
++
++PROJECT_DIR="${PROJECT_DIR:-/opt/englishteaching}"
++BACKUP_DIR="${BACKUP_DIR:-/var/backups/englishteaching}"
++RETENTION_DAYS="${RETENTION_DAYS:-7}"
++
++mkdir -p "$BACKUP_DIR"
++STAMP="$(date +%Y%m%d-%H%M%S)"
++OUT="$BACKUP_DIR/english_platform-$STAMP.dump"
++
++cd "$PROJECT_DIR"
++# POSTGRES_USER/POSTGRES_DB come from the compose environment inside the
++# container, so no credentials are needed here.
++docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$OUT"
++
++echo "$(date -Is) wrote $OUT ($(du -h "$OUT" | cut -f1))"
++
++# Off-droplet copy (DO Spaces) — configure rclone remote 'spaces' first:
++# rclone copy "$OUT" spaces:englishteaching-backups/
++
++find "$BACKUP_DIR" -name '*.dump' -mtime +"$RETENTION_DAYS" -delete
+diff --git a/deploy/nginx/englishteaching.conf b/deploy/nginx/englishteaching.conf
+new file mode 100644
+index 0000000..a7dd999
+--- /dev/null
++++ b/deploy/nginx/englishteaching.conf
+@@ -0,0 +1,46 @@
++# Nginx reverse proxy for the English Learning Platform (Phase 2).
++# Install to /etc/nginx/sites-available/englishteaching and symlink into
++# sites-enabled. Certbot rewrites this for SSL — keep it HTTP-only here.
++#
++# ROUTING NOTE (differs from the original Phase 2 sketch on purpose):
++# the original plan said "/api/ -> backend:8000", but /api/auth/* are
++# Next.js Route Handlers (they set the httpOnly session cookie) and MUST
++# go to the frontend. Only /api/v1/* belongs to FastAPI. Sending all of
++# /api/ to the backend would 404 the login flow.
++
++server {
++    listen 80;
++    listen [::]:80;
++    server_name yourdomain.com;   # <-- set your real domain before certbot
++
++    # Voice practice uploads audio blobs.
++    client_max_body_size 25m;
++
++    # FastAPI — direct, skipping the Next.js proxy hop. The backend
++    # accepts the session_token cookie, so this works for browser calls.
++    location /api/v1/ {
++        proxy_pass http://127.0.0.1:8000;
++        proxy_set_header Host $host;
++        proxy_set_header X-Real-IP $remote_addr;
++        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
++        proxy_set_header X-Forwarded-Proto $scheme;
++    }
++
++    # Liveness/readiness for uptime monitoring.
++    location = /health {
++        proxy_pass http://127.0.0.1:8000;
++    }
++    location = /ready {
++        proxy_pass http://127.0.0.1:8000;
++    }
++
++    # Everything else — pages, /_next/* assets, and the /api/auth/*
++    # route handlers — goes to Next.js.
++    location / {
++        proxy_pass http://127.0.0.1:3000;
++        proxy_set_header Host $host;
++        proxy_set_header X-Real-IP $remote_addr;
++        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
++        proxy_set_header X-Forwarded-Proto $scheme;
++    }
++}
+diff --git a/deploy/setup-droplet.sh b/deploy/setup-droplet.sh
+new file mode 100755
+index 0000000..8a80249
+--- /dev/null
++++ b/deploy/setup-droplet.sh
+@@ -0,0 +1,54 @@
++#!/usr/bin/env bash
++# One-time droplet bootstrap (Phase 2): run as root on a fresh Ubuntu 24.04
++# droplet AFTER you've added your SSH key. Idempotent — safe to re-run.
++#
++#   curl -fsSL https://raw.githubusercontent.com/meenakshiAngel/englishteaching/main/deploy/setup-droplet.sh | bash
++# or copy it over and: bash deploy/setup-droplet.sh
++
++set -euo pipefail
++
++echo "==> System updates"
++export DEBIAN_FRONTEND=noninteractive
++apt-get update -qq
++apt-get upgrade -y -qq
++
++echo "==> Firewall: only SSH/HTTP/HTTPS"
++apt-get install -y -qq ufw
++ufw allow OpenSSH
++ufw allow 80/tcp
++ufw allow 443/tcp
++ufw --force enable
++
++echo "==> Harden SSH: key-only auth"
++sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
++sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
++systemctl reload ssh
++
++echo "==> Docker + Compose plugin (official repo)"
++if ! command -v docker >/dev/null; then
++    install -m 0755 -d /etc/apt/keyrings
++    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
++    chmod a+r /etc/apt/keyrings/docker.asc
++    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] \
++https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
++        > /etc/apt/sources.list.d/docker.list
++    apt-get update -qq
++    apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin
++fi
++systemctl enable --now docker
++
++echo "==> Nginx"
++apt-get install -y -qq nginx
++rm -f /etc/nginx/sites-enabled/default
++
++echo "==> Certbot (run 'certbot --nginx -d yourdomain.com' after DNS points here)"
++apt-get install -y -qq certbot python3-certbot-nginx
++
++echo "==> Done. Next steps:"
++echo "    1. git clone https://github.com/meenakshiAngel/englishteaching /opt/englishteaching"
++echo "    2. cd /opt/englishteaching && cp backend/.env.example .env  (set real secrets!)"
++echo "    3. docker compose up --build -d"
++echo "    4. cp deploy/nginx/englishteaching.conf /etc/nginx/sites-available/englishteaching"
++echo "       (edit server_name), ln -s into sites-enabled, nginx -t, systemctl reload nginx"
++echo "    5. certbot --nginx -d yourdomain.com"
++echo "    6. docker compose exec backend python scripts/smoke_test.py"
+-- 
+2.43.0
+
