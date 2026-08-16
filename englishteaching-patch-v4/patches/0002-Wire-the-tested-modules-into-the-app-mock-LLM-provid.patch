@@ -1,7 +1,7 @@
 From 0003b50b445c7535b6aac7f35cdafb2d2e9ab301 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:19:25 +0000
-Subject: [PATCH 02/14] Wire the tested modules into the app: mock LLM
+Subject: [PATCH 02/15] Wire the tested modules into the app: mock LLM
  provider, IntentRouter, extract_target_word, learning_scoring; lazy-init
  LanguageTool and SentenceTransformer
 

@@ -1,7 +1,7 @@
 From 8652ca828f1a4b12434ad4593e229fb60ce3fd53 Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:19:25 +0000
-Subject: [PATCH 06/14] Conversation: handle progress intent, graceful
+Subject: [PATCH 06/15] Conversation: handle progress intent, graceful
  missing-definition summary
 
 ---

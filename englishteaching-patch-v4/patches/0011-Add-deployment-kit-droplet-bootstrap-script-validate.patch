@@ -1,7 +1,7 @@
 From 136d6312867a16a085ce54bee3ad714da104c4da Mon Sep 17 00:00:00 2001
 From: Cursor Agent <cursoragent@cursor.com>
 Date: Sun, 16 Aug 2026 10:29:24 +0000
-Subject: [PATCH 11/14] =?UTF-8?q?Add=20deployment=20kit:=20droplet=20boots?=
+Subject: [PATCH 11/15] =?UTF-8?q?Add=20deployment=20kit:=20droplet=20boots?=
  =?UTF-8?q?trap=20script,=20validated=20nginx=20config=20(/api/auth=20stay?=
  =?UTF-8?q?s=20on=20Next.js=20=E2=80=94=20the=20Phase=202=20sketch=20would?=
  =?UTF-8?q?=20404=20login),=20nightly=20backup=20script,=20full=20runbook?=

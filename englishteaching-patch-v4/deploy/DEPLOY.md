@@ -81,6 +81,20 @@ curl -s https://yourdomain.com/health            # {"status":"ok"}
 # then in a browser: register -> login -> /practice/chat -> send a message
 ```
 
+### Testing before you have a domain (plain http://<droplet-ip>)
+
+The login cookie is `Secure` by default, and browsers refuse Secure
+cookies over plain HTTP — login would silently fail. For IP-only testing:
+
+```bash
+echo "COOKIE_SECURE=false" >> .env
+docker compose up -d frontend        # recreate frontend with the flag
+```
+
+Then browse to `http://<droplet-ip>/register`. **Remove the line and
+recreate the frontend once HTTPS is live** — don't ship real users on an
+insecure cookie.
+
 ## 6. Baseline operations
 
 - **Backups**: `crontab -e` →
