@@ -1,0 +1,88 @@
+From ede6d9a210efff442dc8d8cf4e4cbfcb7eb3bccd Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:19:25 +0000
+Subject: [PATCH 03/10] Auth: accept httpOnly session_token cookie alongside
+ Bearer header; add GET /auth/me
+
+---
+ backend/app/api/dependencies.py      | 15 ++++++++++++---
+ backend/app/api/v1/endpoints/auth.py | 10 +++++++++-
+ 2 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/backend/app/api/dependencies.py b/backend/app/api/dependencies.py
+index 26b1e52..0eb6fbb 100644
+--- a/backend/app/api/dependencies.py
++++ b/backend/app/api/dependencies.py
+@@ -5,7 +5,7 @@ a repository or session directly.
+ """
+ import uuid
+ import jwt
+-from fastapi import Depends, HTTPException, status
++from fastapi import Cookie, Depends, HTTPException, status
+ from fastapi.security import OAuth2PasswordBearer
+ from sqlalchemy.ext.asyncio import AsyncSession
+ 
+@@ -17,7 +17,7 @@ from app.repositories.conversation_repository import ConversationRepository
+ from app.services.auth_service import AuthService
+ from app.services.conversation_service import ConversationService
+ 
+-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
++oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
+ 
+ 
+ def get_user_repository(db: AsyncSession = Depends(get_db)) -> UserRepository:
+@@ -39,7 +39,8 @@ def get_conversation_service(
+ 
+ 
+ async def get_current_user(
+-    token: str = Depends(oauth2_scheme),
++    token: str | None = Depends(oauth2_scheme),
++    session_token: str | None = Cookie(default=None),
+     user_repo: UserRepository = Depends(get_user_repository),
+ ) -> User:
+     credentials_exception = HTTPException(
+@@ -47,6 +48,14 @@ async def get_current_user(
+         detail="Could not validate credentials",
+         headers={"WWW-Authenticate": "Bearer"},
+     )
++    # Two accepted token carriers:
++    #  - Authorization: Bearer <jwt>  (API clients, tests)
++    #  - session_token httpOnly cookie (the Next.js frontend — its login
++    #    route handler sets the JWT as a cookie precisely so browser JS
++    #    never touches it, so browser requests can't send a Bearer header)
++    token = token or session_token
++    if token is None:
++        raise credentials_exception
+     try:
+         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
+         user_id: str = payload.get("sub")
+diff --git a/backend/app/api/v1/endpoints/auth.py b/backend/app/api/v1/endpoints/auth.py
+index 5df1681..d353549 100644
+--- a/backend/app/api/v1/endpoints/auth.py
++++ b/backend/app/api/v1/endpoints/auth.py
+@@ -1,13 +1,21 @@
+ from fastapi import APIRouter, Depends, HTTPException, status
+ from fastapi.security import OAuth2PasswordRequestForm
+ 
+-from app.api.dependencies import get_auth_service
++from app.api.dependencies import get_auth_service, get_current_user
++from app.models.user import User
+ from app.schemas.user import UserCreate, UserRead, Token
+ from app.services.auth_service import AuthService
+ 
+ router = APIRouter(prefix="/auth", tags=["auth"])
+ 
+ 
++@router.get("/me", response_model=UserRead)
++async def me(current_user: User = Depends(get_current_user)):
++    """Who am I — the frontend can't decode the httpOnly cookie client-side,
++    so this is how it learns the user id for /progress/{id} etc."""
++    return current_user
++
++
+ @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+ async def register(data: UserCreate, auth_service: AuthService = Depends(get_auth_service)):
+     try:
+-- 
+2.43.0
+

@@ -1,0 +1,249 @@
+From 1af630f239dd205149b8c4609824284df65c6ed6 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:19:25 +0000
+Subject: [PATCH 10/10] Add end-to-end smoke test (31 checks) and validation
+ report
+
+---
+ VALIDATION_REPORT.md          |  67 +++++++++++++++
+ backend/scripts/smoke_test.py | 154 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 221 insertions(+)
+ create mode 100644 VALIDATION_REPORT.md
+ create mode 100644 backend/scripts/smoke_test.py
+
+diff --git a/VALIDATION_REPORT.md b/VALIDATION_REPORT.md
+new file mode 100644
+index 0000000..f012bbf
+--- /dev/null
++++ b/VALIDATION_REPORT.md
+@@ -0,0 +1,67 @@
++# VALIDATION_REPORT.md — first real end-to-end run
++
++This pass was executed in an environment with **network access, PyPI/npm,
++Java, PostgreSQL 16, Redis 7, and a real Qdrant 1.11 server** (no Docker
++daemon — Compose itself remains untested; everything else previously
++marked BLOCKED has now actually run).
++
++## Repo state found (before this pass)
++
++- `patch_v2/` had been committed **as a folder but never applied** — the
++  live `backend/` tree was missing `/ready`, the speech provider, and all
++  grammar/vocabulary/learning-plan/progress/speech routes.
++- **patch_v3 was never merged**: no `docker-compose.yml` existed anywhere.
++- The four "validated" dependency-free modules (`intent_router`,
++  `vocabulary_extraction`, `learning_scoring`, `MockLLMProvider`) existed
++  but **nothing in the app imported any of them** — the app still used the
++  untested `IntentAgent` rules, the `text.split()[-1]` bug, sklearn, and a
++  hard `anthropic` import.
++
++## Bugs found by actually running it (fixed in this branch)
++
++| # | Bug | Symptom | Fix |
++|---|-----|---------|-----|
++| 1 | `llm_client.py` imported `anthropic` at module load; package not in requirements; `LLM_PROVIDER=mock` ignored | app cannot even import — `ModuleNotFoundError` | provider-aware `complete()`: mock by default, anthropic lazily imported |
++| 2 | `email-validator` missing from requirements (`EmailStr` needs it) | `ImportError` on boot | added |
++| 3 | unpinned `bcrypt` 5.x breaks passlib 1.7.4 | **every** register/login 500s: "password cannot be longer than 72 bytes" | pinned `bcrypt==4.0.1` |
++| 4 | backend reads only `Authorization: Bearer`; frontend sends httpOnly `session_token` cookie | every authenticated call from the UI → 401 | `get_current_user` accepts header or cookie; added `GET /auth/me` |
++| 5 | Next middleware matcher didn't exclude `/api` | login/register API calls redirected to `/login` — impossible to ever log in | matcher excludes `/api` |
++| 6 | `LanguageTool` constructed at import time (needs Java + 250MB download) | boot hang/crash in any env without Java | lazy init + small rule-based fallback; JRE added to Dockerfile |
++| 7 | `SentenceTransformer` loaded at import time | slow/fragile boot | lazy load; Qdrant search failure no longer 500s the lookup |
++| 8 | orchestrator still used `text.split()[-1]` | "What does ubiquitous mean?" looked up "mean" | wired `extract_target_word` |
++| 9 | `learning_agent` still used sklearn `MinMaxScaler` | heavyweight dep for a ranking a sort can do | wired `learning_scoring` |
++| 10 | `IntentAgent` didn't use tested `IntentRouter` | tests validated code the app never ran | delegates to `IntentRouter`; orchestrator handles `progress` intent |
++| 11 | `/speech/pronunciation` took `reference_text` as query param, unused Pydantic model | works only accidentally | proper `Form(...)` field |
++| 12 | `app/learning-plan` + `app/progress` pages declared custom page props and passed `"current"` as user id | `next build` fails; pages could never load data | `useCurrentUser()` hook backed by `/auth/me` |
++| 13 | `/login` used `useSearchParams()` without Suspense | `next build` fails | wrapped in `<Suspense>` |
++| 14 | Next rewrites are baked at build time | `BACKEND_URL` at runtime silently ignored for `/api/v1/*` proxying | documented + `ARG BACKEND_URL` in frontend Dockerfile |
++| 15 | frontend Dockerfile ignored `package-lock.json` | non-reproducible builds | `npm ci` |
++| 16 | Qdrant collections never created anywhere | first vocabulary lookup 500s | idempotent startup bootstrap creates the 5 Phase-3 collections |
++| 17 | requirements carried `spacy`, `nltk`, `scikit-learn`, `azure-cognitiveservices-speech` — none imported anywhere; Dockerfile downloaded a spaCy model that is never used | ~2GB of dead image weight | removed (documented for re-adding when needed) |
++
++## What was executed and verified in this pass
++
++| What | Result |
++|---|---|
++| `pip install -r requirements.txt` (cleaned) | works |
++| 20 dependency-free unit tests (`unittest`) | 20/20 pass |
++| `schema.sql` against real PostgreSQL 16 | all 8 tables + triggers + indexes, zero errors |
++| FastAPI boot (uvicorn) with mock providers | boots; `/health` 200 |
++| `/ready` with real Postgres + Redis + Qdrant | `{"ready":true, checks: all ok}` |
++| Qdrant collection bootstrap | 5 collections created on startup, idempotent |
++| **Full API smoke test** (`backend/scripts/smoke_test.py`) | **31/31 checks pass** — register, duplicate→409, login, wrong-password→401, cookie auth, no-creds→401, conversation turns through all 4 intents, grammar check (real LanguageTool 6.4 via Java 21), vocabulary lookup/learn, learning plan (+cross-user→403), progress, all 3 speech endpoints |
++| `npm ci` + `next build` | builds clean, 12 routes |
++| Full stack through Next.js production server | register → cookie login → `/auth/me` → conversation turn → middleware gating, all through the `/api/v1` rewrite proxy |
++
++## Still open (unchanged priorities)
++
++1. `docker compose up --build -d` on a machine with Docker — compose file
++   now exists and everything it launches has been run individually, but
++   Compose itself hasn't executed.
++2. Alembic migrations (still raw `schema.sql`; compose applies it via
++   `/docker-entrypoint-initdb.d` on first boot only).
++3. `learner_events` table (`progress.recent_sessions` still `null`).
++4. Seeding `vocabulary_knowledge` (definitions come back `null` until then).
++5. Formal `AgentContext`/`AgentResult` dataclasses.
++6. Auth edge-case tests (expired token etc.) — smoke test covers invalid
++   creds and cross-user access, not expiry.
+diff --git a/backend/scripts/smoke_test.py b/backend/scripts/smoke_test.py
+new file mode 100644
+index 0000000..a605021
+--- /dev/null
++++ b/backend/scripts/smoke_test.py
+@@ -0,0 +1,154 @@
++"""
++End-to-end smoke test (Sections 22/26): register -> login -> conversation
++turns through every intent -> grammar check -> vocabulary lookup/learn ->
++learning plan -> progress -> speech endpoints.
++
++Runs against a live stack. Usage:
++    python scripts/smoke_test.py [base_url]
++Default base_url: http://127.0.0.1:8000
++
++Exit code 0 = every step passed; nonzero = first failing step printed.
++Requires only httpx (in requirements.txt). Safe to run repeatedly — it
++registers a fresh throwaway user each run.
++"""
++import sys
++import time
++import uuid
++
++import httpx
++
++BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
++API = f"{BASE}/api/v1"
++
++passed = 0
++
++
++def check(name: str, condition: bool, context: object = "") -> None:
++    global passed
++    if not condition:
++        print(f"FAIL  {name}: {context}")
++        sys.exit(1)
++    passed += 1
++    print(f"ok    {name}")
++
++
++def main() -> None:
++    email = f"smoke-{uuid.uuid4().hex[:10]}@example.com"
++    password = "Sm0ke-test-pass!"
++    client = httpx.Client(timeout=60)
++
++    r = client.get(f"{BASE}/health")
++    check("GET /health", r.status_code == 200 and r.json()["status"] == "ok", r.text)
++
++    r = client.get(f"{BASE}/ready")
++    check("GET /ready", r.status_code == 200 and r.json()["ready"] is True, r.text)
++
++    r = client.post(f"{API}/auth/register", json={
++        "email": email, "password": password, "full_name": "Smoke Test",
++    })
++    check("POST /auth/register", r.status_code == 201, r.text)
++    user_id = r.json()["id"]
++
++    # duplicate registration must 409, not 500
++    r = client.post(f"{API}/auth/register", json={"email": email, "password": password})
++    check("POST /auth/register duplicate -> 409", r.status_code == 409, r.status_code)
++
++    r = client.post(f"{API}/auth/login", data={"username": email, "password": password})
++    check("POST /auth/login", r.status_code == 200 and "access_token" in r.json(), r.text)
++    token = r.json()["access_token"]
++    auth = {"Authorization": f"Bearer {token}"}
++
++    r = client.post(f"{API}/auth/login", data={"username": email, "password": "wrong"})
++    check("POST /auth/login wrong password -> 401", r.status_code == 401, r.status_code)
++
++    r = client.get(f"{API}/auth/me", headers=auth)
++    check("GET /auth/me", r.status_code == 200 and r.json()["id"] == user_id, r.text)
++
++    # auth via cookie (the way the Next.js frontend sends it)
++    r = client.get(f"{API}/progress/{user_id}", cookies={"session_token": token})
++    check("cookie auth accepted", r.status_code == 200, r.text)
++
++    r = client.get(f"{API}/progress/{user_id}")
++    check("no credentials -> 401", r.status_code == 401, r.status_code)
++
++    session_id = str(uuid.uuid4())
++
++    # conversation turn: free chat -> tutor agent
++    r = client.post(f"{API}/conversation/turn", headers=auth, json={
++        "session_id": session_id, "message": "I want to talk about my weekend plans.",
++    })
++    check("conversation turn (tutor)", r.status_code == 200 and r.json()["role"] == "tutor_agent", r.text)
++    check("tutor intent detected", r.json()["intent_detected"] == "conversation", r.json())
++
++    # conversation turn: grammar intent
++    r = client.post(f"{API}/conversation/turn", headers=auth, json={
++        "session_id": session_id, "message": "Please correct this: she don't like apples.",
++    })
++    check("conversation turn (grammar)", r.status_code == 200, r.text)
++    check("grammar intent detected", r.json()["intent_detected"] == "grammar", r.json())
++
++    # conversation turn: vocabulary intent
++    r = client.post(f"{API}/conversation/turn", headers=auth, json={
++        "session_id": session_id, "message": "What does ubiquitous mean?",
++    })
++    check("conversation turn (vocabulary)", r.status_code == 200, r.text)
++    check("vocabulary intent detected", r.json()["intent_detected"] == "vocabulary", r.json())
++    check("vocabulary word extracted (not last-word bug)",
++          "ubiquitous" in r.json()["message"].lower(), r.json()["message"])
++
++    # conversation turn: learning plan intent
++    r = client.post(f"{API}/conversation/turn", headers=auth, json={
++        "session_id": session_id, "message": "What should I study? Show me my study plan.",
++    })
++    check("conversation turn (learning plan)", r.status_code == 200, r.text)
++    check("learning_plan intent detected", r.json()["intent_detected"] == "learning_plan", r.json())
++
++    # direct grammar check
++    r = client.post(f"{API}/grammar/check", headers=auth, json={"text": "he have went home yesterday"})
++    check("POST /grammar/check", r.status_code == 200 and "corrected_text" in r.json(), r.text)
++    check("grammar errors found", len(r.json()["errors"]) >= 1, r.json())
++
++    # vocabulary lookup + learn
++    r = client.get(f"{API}/vocabulary/serendipity", headers=auth)
++    check("GET /vocabulary/{word}", r.status_code == 200 and r.json()["word"] == "serendipity", r.text)
++    check("vocabulary example generated", bool(r.json()["example"]), r.json())
++
++    r = client.post(f"{API}/vocabulary/learn", headers=auth,
++                    json={"word": "serendipity", "mastery_score": 0.4})
++    check("POST /vocabulary/learn (update)", r.status_code == 200 and r.json()["created"] is False, r.text)
++
++    r = client.post(f"{API}/vocabulary/learn", headers=auth,
++                    json={"word": "ephemeral", "mastery_score": 0.1})
++    check("POST /vocabulary/learn (create)", r.status_code == 200 and r.json()["created"] is True, r.text)
++
++    # learning plan
++    r = client.get(f"{API}/learning-plan/{user_id}", headers=auth)
++    check("GET /learning-plan/{user_id}", r.status_code == 200 and "plan_details" in r.json(), r.text)
++
++    r = client.get(f"{API}/learning-plan/{uuid.uuid4()}", headers=auth)
++    check("learning plan of another user -> 403", r.status_code == 403, r.status_code)
++
++    # progress
++    r = client.get(f"{API}/progress/{user_id}", headers=auth)
++    check("GET /progress/{user_id}", r.status_code == 200, r.text)
++    body = r.json()
++    check("progress reflects grammar errors", sum(body["grammar_error_counts"].values()) >= 1, body)
++
++    # speech (mock provider)
++    r = client.post(f"{API}/speech/transcribe", headers=auth,
++                    files={"audio": ("a.webm", b"fake-audio-bytes", "audio/webm")})
++    check("POST /speech/transcribe", r.status_code == 200 and bool(r.json()["text"]), r.text)
++
++    r = client.post(f"{API}/speech/synthesize", headers=auth, json={"text": "Hello learner"})
++    check("POST /speech/synthesize", r.status_code == 200 and len(r.content) > 0, r.status_code)
++
++    r = client.post(f"{API}/speech/pronunciation", headers=auth,
++                    data={"reference_text": "the quick brown fox"},
++                    files={"audio": ("a.webm", b"fake-audio-bytes", "audio/webm")})
++    check("POST /speech/pronunciation", r.status_code == 200 and "overall_score" in r.json(), r.text)
++
++    print(f"\nSMOKE TEST PASSED — {passed} checks in {time.perf_counter():.1f}s process time")
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.43.0
+

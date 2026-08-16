@@ -1,0 +1,58 @@
+# englishteaching patch_v4 — first real end-to-end validation, all fixes
+
+This is the follow-up to the `meenakshiAngel/englishteaching` build summary
+(patch_v2 / patch_v3 era). It was produced in an environment with real
+network access, PyPI/npm, Java, PostgreSQL 16, Redis 7, and a real Qdrant
+server — so everything previously marked BLOCKED has now actually been run,
+except `docker compose up` itself (no Docker daemon here either; that run
+stays on your droplet, but the compose file now exists and every service it
+launches has been exercised individually).
+
+**Delivered as a git patch series** because this agent's credentials can
+only push to `meenakshi25jan/docs`, not to `meenakshiAngel/englishteaching`.
+
+## What's in here
+
+- `VALIDATION_REPORT.md` — what was found (patch_v2 was committed as a
+  folder but never applied; patch_v3 never landed at all), the 17 bugs
+  found by actually running the stack, and the full list of what now
+  passes: 20/20 unit tests, schema applied cleanly to Postgres 16,
+  backend boot, `/ready` all-ok against live Postgres/Redis/Qdrant,
+  **31/31 end-to-end smoke checks**, clean `next build` (12 routes), and
+  the full register → cookie login → chat flow through the Next.js
+  production server.
+- `patches/` — 10 commits, `git am`-ready, on top of current `main`
+  (`fd9093f`).
+
+## How to apply (on your Windows machine)
+
+```bash
+git clone https://github.com/meenakshiAngel/englishteaching
+cd englishteaching                    # on main, at fd9093f
+git am path/to/englishteaching-patch-v4/patches/*.patch
+git push origin main
+```
+
+If `git am` complains about whitespace/line endings on Windows, use
+`git am --keep-cr` or apply with `git apply patches/*.patch` and commit
+manually.
+
+## Then, on the droplet
+
+```bash
+git clone https://github.com/meenakshiAngel/englishteaching
+cd englishteaching
+cp backend/.env.example .env          # set real SECRET_KEY + passwords
+docker compose up --build -d
+docker compose ps
+curl http://127.0.0.1:8000/health     # {"status":"ok"}
+curl http://127.0.0.1:8000/ready     # {"ready":true,...}
+
+# full 31-check smoke test against the running stack:
+docker compose exec backend python scripts/smoke_test.py
+```
+
+Backend and frontend bind to `127.0.0.1` only — Nginx from Phase 2 remains
+the sole public entry point. Postgres/Redis/Qdrant are not exposed on the
+host at all. `schema.sql` is applied automatically on the first boot of an
+empty Postgres volume.

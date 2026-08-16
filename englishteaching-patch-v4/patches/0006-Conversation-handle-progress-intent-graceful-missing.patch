@@ -1,0 +1,29 @@
+From 8652ca828f1a4b12434ad4593e229fb60ce3fd53 Mon Sep 17 00:00:00 2001
+From: Cursor Agent <cursoragent@cursor.com>
+Date: Sun, 16 Aug 2026 10:19:25 +0000
+Subject: [PATCH 06/10] Conversation: handle progress intent, graceful
+ missing-definition summary
+
+---
+ backend/app/api/v1/endpoints/conversation.py | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/backend/app/api/v1/endpoints/conversation.py b/backend/app/api/v1/endpoints/conversation.py
+index 43abd5d..c81008f 100644
+--- a/backend/app/api/v1/endpoints/conversation.py
++++ b/backend/app/api/v1/endpoints/conversation.py
+@@ -65,7 +65,9 @@ def _summarize(outcome: dict) -> str:
+             return "That looks correct — nice work!"
+         return f"I found {len(result['errors'])} thing(s) to fix: {result['corrected_text']}"
+     if intent == "vocabulary":
+-        return f"{result['word']}: {result['definition']}. Example: {result['example']}"
+-    if intent == "learning_plan":
++        # definition is None until the vocabulary_knowledge collection is seeded
++        definition = result["definition"] or "I don't have a definition on file yet"
++        return f"{result['word']}: {definition}. Example: {result['example']}"
++    if intent in ("learning_plan", "progress"):
+         return "I've updated your learning plan based on your recent activity."
+     return result.get("reply", "")
+-- 
+2.43.0
+
